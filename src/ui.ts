@@ -2,7 +2,17 @@
  * DOM overlays: content panel, map / fast travel and the "press E" prompt.
  * Real HTML so the content is selectable, readable by screen readers and its links work.
  */
-import { content, WORLD_RADIUS, ZONES, type Marker, type ZoneId } from './layout';
+import { content, ISLAND_SHAPES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type ZoneId } from './layout';
+
+/** SVG path of every island outline, in a -WORLD_RADIUS..WORLD_RADIUS viewBox (the map matches the world). */
+const islandPaths = () =>
+  ZONES.map((z) => {
+    const pts = ISLAND_SHAPES[z.id].map((r, i) => {
+      const a = (i / SHAPE_SAMPLES) * Math.PI * 2;
+      return `${(z.x + Math.cos(a) * r).toFixed(1)},${(z.z + Math.sin(a) * r).toFixed(1)}`;
+    });
+    return `<path class="map-beach" d="M${pts.join('L')}Z"/>`;
+  }).join('');
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -90,6 +100,7 @@ export class UI {
          <div class="map-card">
            <div class="map-head"><h2>Archipelago</h2><button class="close" type="button" aria-label="Close map">✕</button></div>
            <div class="map-sea">
+             <svg class="map-isles" viewBox="${-WORLD_RADIUS} ${-WORLD_RADIUS} ${WORLD_RADIUS * 2} ${WORLD_RADIUS * 2}" aria-hidden="true">${islandPaths()}</svg>
              ${ZONES.map((z) => `<button type="button" class="map-zone" data-zone="${z.id}" style="left:${pct(z.x)};top:${pct(z.z)}">${esc(z.label)}</button>`).join('')}
              <span class="map-you" aria-hidden="true"></span>
            </div>

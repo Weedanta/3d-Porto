@@ -1,43 +1,40 @@
 import {
-  BoxGeometry,
-  CanvasTexture,
   Color,
   ConeGeometry,
   CylinderGeometry,
   DirectionalLight,
-  DoubleSide,
   Fog,
   Group,
   HemisphereLight,
-  IcosahedronGeometry,
   InstancedMesh,
   MathUtils,
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
   Object3D,
+  PCFSoftShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
   Scene,
-  ShaderMaterial,
-  Shape,
-  ShapeGeometry,
-  SphereGeometry,
   Sprite,
   SpriteMaterial,
   SRGBColorSpace,
   Vector3,
-  Vector4,
   WebGLRenderer,
+  CanvasTexture,
+  Float32BufferAttribute,
 } from 'three';
-import { Input } from './input';
+import { Soundtrack } from './audio';
+import { detectTouchUI, Input } from './input';
 import {
   approachPoint,
   buildMarkers,
   content,
+  ISLAND_SHAPES,
   MARKER_RADIUS,
   markerFromHash,
   nearestMarker,
+  rng,
   SPAWN,
   WORLD_RADIUS,
   zoneEntry,
@@ -46,25 +43,12 @@ import {
   type Section,
   type ZoneId,
 } from './layout';
-import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, stepBoat, type CircleCollider } from './sim';
+import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, stepBoat, type BlobCollider, type CircleCollider } from './sim';
 import { UI } from './ui';
+import { buildShoreField, createWater, damping, SUN_DIR, waveSample, type WaveSample } from './water';
+import { buildWorld, createBlobShadow, createJukung, createWake, wind } from './world';
 
-// ---------------------------------------------------------------- palette & layout (graybox)
-
-const PALETTE = {
-  fog: '#a9dde0',
-  deep: '#1b6f8c',
-  shallow: '#43c2c4',
-  foam: '#f4fbf6',
-  sand: '#f1d49b',
-  grass: '#7fbf5a',
-  tree: '#3f8f4a',
-  rock: '#8b8f98',
-  hull: '#f5efe2',
-  trim: '#d8432f',
-  wood: '#7a4f2e',
-  sail: '#f2a13a',
-};
+const FOG = { color: '#b9e2e2', near: 80, far: 215 };
 
 const SECTION_COLOR: Record<Section, string> = {
   profile: '#f2a13a',
@@ -74,16 +58,6 @@ const SECTION_COLOR: Record<Section, string> = {
   achievements: '#b678e0',
   contact: '#ffffff',
 };
-
-/** Deterministic PRNG so the graybox world looks the same on every visit. */
-function rng(seed: number) {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 function scatterRocks(count: number, avoid: readonly { x: number; z: number }[]): CircleCollider[] {
   const rand = rng(17);
@@ -105,178 +79,51 @@ function scatterRocks(count: number, avoid: readonly { x: number; z: number }[])
   return rocks;
 }
 
-// ---------------------------------------------------------------- water
-
-/** Same function as the GLSL below, so the boat bobs exactly on the rendered surface. */
-export function waveHeight(x: number, z: number, t: number): number {
-  return 0.25 * Math.sin(0.18 * x + 1.1 * t) + 0.18 * Math.sin(0.23 * z + 0.9 * t + 1.3) + 0.08 * Math.sin(0.5 * (x + z) + 1.7 * t);
-}
-
-const MAX_ISLANDS = 12;
-
-function createWater(islands: readonly CircleCollider[]) {
-  const geo = new PlaneGeometry(WORLD_RADIUS * 3, WORLD_RADIUS * 3, 160, 160);
-  geo.rotateX(-Math.PI / 2);
-  const uIslands = Array.from({ length: MAX_ISLANDS }, (_, i) => {
-    const c = islands[i];
-    return c ? new Vector4(c.x, c.z, c.r, 0) : new Vector4(1e5, 1e5, 0, 0);
-  });
-  const mat = new ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uDeep: { value: new Color(PALETTE.deep) },
-      uShallow: { value: new Color(PALETTE.shallow) },
-      uFoam: { value: new Color(PALETTE.foam) },
-      uFog: { value: new Color(PALETTE.fog) },
-      uFogNear: { value: 70 },
-      uFogFar: { value: 190 },
-      uIslands: { value: uIslands },
-    },
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      varying vec3 vWorld;
-      varying float vDepth;
-      float wave(vec2 p, float t) {
-        return 0.25 * sin(0.18 * p.x + 1.1 * t) + 0.18 * sin(0.23 * p.y + 0.9 * t + 1.3) + 0.08 * sin(0.5 * (p.x + p.y) + 1.7 * t);
-      }
-      void main() {
-        vec4 w = modelMatrix * vec4(position, 1.0);
-        w.y += wave(w.xz, uTime);
-        vWorld = w.xyz;
-        vec4 mv = viewMatrix * w;
-        vDepth = -mv.z;
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uDeep, uShallow, uFoam, uFog;
-      uniform float uFogNear, uFogFar;
-      uniform vec4 uIslands[${MAX_ISLANDS}];
-      varying vec3 vWorld;
-      varying float vDepth;
-      void main() {
-        float d = 1e5;
-        for (int i = 0; i < ${MAX_ISLANDS}; i++) {
-          d = min(d, length(vWorld.xz - uIslands[i].xy) - uIslands[i].z);
-        }
-        float shallow = 1.0 - smoothstep(0.0, 16.0, d);
-        vec3 col = mix(uDeep, uShallow, shallow * 0.9);
-        col += smoothstep(0.3, 0.55, vWorld.y) * 0.08;          // lighter crests
-        float rings = step(0.9, sin(d * 1.3 - uTime * 1.8) * 0.5 + 0.5) * (1.0 - smoothstep(1.0, 7.0, d));
-        float shore = 1.0 - smoothstep(0.2, 1.6, d);
-        col = mix(col, uFoam, clamp(shore + rings * 0.7, 0.0, 1.0));
-        gl_FragColor = vec4(mix(col, uFog, smoothstep(uFogNear, uFogFar, vDepth)), 1.0);
-        #include <colorspace_fragment>
-      }`,
-  });
-  return new Mesh(geo, mat);
-}
-
-// ---------------------------------------------------------------- graybox props
-
-const lambert = (color: string) => new MeshLambertMaterial({ color, flatShading: true });
-
-function createIsland(r: number, seed: number) {
-  const g = new Group();
-  const sand = new Mesh(new CylinderGeometry(r * 0.92, r, 2.2, 20), lambert(PALETTE.sand));
-  sand.position.y = -0.5;
-  const grass = new Mesh(new CylinderGeometry(r * 0.62, r * 0.75, 1.2, 16), lambert(PALETTE.grass));
-  grass.position.y = 0.9;
-  g.add(sand, grass);
-  const rand = rng(seed);
-  const trees = new InstancedMesh(new ConeGeometry(1, 3.2, 6), lambert(PALETTE.tree), 6);
-  const o = new Object3D();
-  for (let i = 0; i < 6; i++) {
-    const a = rand() * Math.PI * 2;
-    const d = rand() * r * 0.5;
-    const s = 0.7 + rand() * 0.6;
-    o.position.set(Math.cos(a) * d, 2.9 * s, Math.sin(a) * d);
-    o.scale.setScalar(s);
-    o.updateMatrix();
-    trees.setMatrixAt(i, o.matrix);
-  }
-  g.add(trees);
-  return g;
-}
-
-function createRocks(rocks: readonly CircleCollider[]) {
-  const mesh = new InstancedMesh(new IcosahedronGeometry(1, 0), lambert(PALETTE.rock), rocks.length);
-  const rand = rng(99);
-  const o = new Object3D();
-  rocks.forEach((c, i) => {
-    o.position.set(c.x, 0, c.z);
-    o.rotation.set(rand() * 3, rand() * 3, rand() * 3);
-    o.scale.set(c.r * 1.05, c.r * (0.8 + rand() * 0.6), c.r * 1.05);
-    o.updateMatrix();
-    mesh.setMatrixAt(i, o.matrix);
-  });
-  return mesh;
-}
-
-/** One buoy per marker: two instanced meshes (body + coloured top), so 2 draw calls for all of them. */
+/** One buoy per marker: striped body + coloured cap, two instanced meshes that bob on the waves. */
 function createBuoys(markers: readonly Marker[]) {
   const n = markers.length;
-  const body = new InstancedMesh(new CylinderGeometry(0.55, 0.8, 1.6, 8), lambert('#f4efe6'), n);
+  const bodyGeo = new CylinderGeometry(0.55, 0.8, 1.6, 10);
+  const cols: number[] = [];
+  const white = new Color('#f4efe6');
+  const red = new Color('#d8432f');
+  const p = bodyGeo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const c = p.getY(i) > 0.1 && p.getY(i) < 0.5 ? red : white;
+    cols.push(c.r, c.g, c.b);
+  }
+  bodyGeo.setAttribute('color', new Float32BufferAttribute(cols, 3));
+  const body = new InstancedMesh(bodyGeo, new MeshLambertMaterial({ vertexColors: true, flatShading: true }), n);
   const top = new InstancedMesh(new ConeGeometry(0.6, 1.1, 8), new MeshLambertMaterial({ flatShading: true }), n);
-  const o = new Object3D();
+  body.castShadow = top.castShadow = true;
   const color = new Color();
-  markers.forEach((m, i) => {
-    const s = m.featured ? 1.25 : 1;
-    o.position.set(m.x, 0.4, m.z);
-    o.scale.setScalar(s);
-    o.updateMatrix();
-    body.setMatrixAt(i, o.matrix);
-    o.position.y = 0.4 + 1.3 * s;
-    o.updateMatrix();
-    top.setMatrixAt(i, o.matrix);
-    top.setColorAt(i, color.set(SECTION_COLOR[m.section]));
-  });
+  markers.forEach((m, i) => top.setColorAt(i, color.set(SECTION_COLOR[m.section])));
   const group = new Group();
   group.add(body, top);
-  return group;
+  const o = new Object3D();
+  const up = new Vector3();
+  return {
+    group,
+    update(sample: (x: number, z: number) => WaveSample, t: number) {
+      markers.forEach((m, i) => {
+        const s = m.featured ? 1.25 : 1;
+        const w = sample(m.x, m.z);
+        o.position.set(m.x, w.h + 0.25, m.z);
+        o.rotation.set(-w.sz * 0.8 + Math.sin(t * 1.3 + i) * 0.04, 0, w.sx * 0.8);
+        o.scale.setScalar(s);
+        o.updateMatrix();
+        body.setMatrixAt(i, o.matrix);
+        up.set(0, 1.3 * s, 0).applyEuler(o.rotation);
+        o.position.add(up);
+        o.updateMatrix();
+        top.setMatrixAt(i, o.matrix);
+      });
+      body.instanceMatrix.needsUpdate = true;
+      top.instanceMatrix.needsUpdate = true;
+    },
+  };
 }
 
-/** Graybox jukung: hull, two outriggers (cadik), crossbars, mast and a triangular sail. */
-function createJukung() {
-  const root = new Group();
-  const body = new Group();
-  root.add(body);
-
-  const hull = new Mesh(new SphereGeometry(1, 14, 8), lambert(PALETTE.hull));
-  hull.scale.set(0.62, 0.42, 2.4);
-  const trim = new Mesh(new BoxGeometry(1.0, 0.12, 3.8), lambert(PALETTE.trim));
-  trim.position.y = 0.32;
-  body.add(hull, trim);
-
-  const wood = lambert(PALETTE.wood);
-  for (const side of [-1, 1]) {
-    const float = new Mesh(new CylinderGeometry(0.13, 0.13, 3.6, 6), wood);
-    float.rotation.x = Math.PI / 2;
-    float.position.set(side * 2.1, 0.05, 0);
-    body.add(float);
-  }
-  for (const z of [-0.9, 0.9]) {
-    const bar = new Mesh(new BoxGeometry(4.3, 0.08, 0.1), wood);
-    bar.position.set(0, 0.5, z);
-    body.add(bar);
-  }
-  const mast = new Mesh(new CylinderGeometry(0.05, 0.06, 3.2, 5), wood);
-  mast.position.set(0, 1.9, -0.4);
-  body.add(mast);
-  const tri = new Shape();
-  tri.moveTo(0, 0);
-  tri.lineTo(0, 2.8);
-  tri.lineTo(1.7, 0.2);
-  tri.closePath();
-  const sail = new Mesh(new ShapeGeometry(tri), new MeshLambertMaterial({ color: PALETTE.sail, side: DoubleSide }));
-  sail.rotation.y = Math.PI / 2 + 0.55; // sail plane runs along the hull, trimmed out so it reads from above
-  sail.position.set(0, 0.6, -0.4);
-  body.add(sail);
-
-  return { root, body };
-}
-
-/** Text lying flat on the water (placeholder until the 3D letters of the M3 reveal). */
+/** Text lying on the water (placeholder until the 3D letters of the M3 reveal). */
 function createFloorText(text: string, width: number) {
   const tex = labelTexture(text);
   const mesh = new Mesh(
@@ -284,7 +131,7 @@ function createFloorText(text: string, width: number) {
     new MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }),
   );
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 0.6;
+  mesh.position.y = 1.0; // above the highest crest
   return mesh;
 }
 
@@ -327,31 +174,48 @@ export interface Game {
 }
 
 export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, onProgress: (p: number) => void): Promise<Game> {
+  const touch = detectTouchUI();
   const dprCap = Math.min(devicePixelRatio || 1, 2);
   const renderer = new WebGLRenderer({ canvas, antialias: dprCap < 2, powerPreference: 'high-performance' });
   renderer.setPixelRatio(dprCap);
   renderer.setSize(innerWidth, innerHeight, false);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = PCFSoftShadowMap;
 
   const scene = new Scene();
-  scene.background = new Color(PALETTE.fog);
-  scene.fog = new Fog(PALETTE.fog, 70, 190);
-  scene.add(new HemisphereLight('#fff6e3', '#2c7590', 1.6));
-  const sun = new DirectionalLight('#fff0d4', 1.8);
-  sun.position.set(30, 60, 20);
-  scene.add(sun);
+  scene.background = new Color(FOG.color);
+  scene.fog = new Fog(FOG.color, FOG.near, FOG.far);
+  scene.add(new HemisphereLight('#fff3dc', '#3d8a86', 1.45));
+  const sun = new DirectionalLight('#ffe8c2', 2.1);
+  sun.castShadow = true;
+  const sm = touch ? 1024 : 2048;
+  sun.shadow.mapSize.set(sm, sm);
+  Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 1, far: 170 });
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.05;
+  scene.add(sun, sun.target);
 
-  const camera = new PerspectiveCamera(40, innerWidth / innerHeight, 0.5, 400);
-  onProgress(0.65);
+  const camera = new PerspectiveCamera(40, innerWidth / innerHeight, 0.5, 420);
+  onProgress(0.6);
+  await new Promise((r) => setTimeout(r, 0)); // let the progress bar paint before the heavier bake
 
   // World
   const markers = buildMarkers(content);
-  const islandColliders: CircleCollider[] = ZONES.map((i) => ({ x: i.x, z: i.z, r: i.r }));
+  const islandColliders: BlobCollider[] = ZONES.map((z) => ({ x: z.x, z: z.z, radii: ISLAND_SHAPES[z.id] }));
   const rocks = scatterRocks(34, markers);
   const buoyColliders = markers.map((m) => ({ x: m.x, z: m.z, r: MARKER_RADIUS * (m.featured ? 1.25 : 1) }));
   const colliders = [...islandColliders, ...rocks, ...buoyColliders];
-  const water = createWater(islandColliders);
-  scene.add(water);
-  scene.add(createBuoys(markers));
+
+  const field = buildShoreField(islandColliders, rocks, WORLD_RADIUS + 40);
+  const water = createWater(field, FOG);
+  scene.add(water.mesh);
+  onProgress(0.72);
+  await new Promise((r) => setTimeout(r, 0));
+
+  const world = buildWorld(rocks);
+  scene.add(world.group);
+  const buoys = createBuoys(markers);
+  scene.add(buoys.group);
   // Marker titles float above the buoys; only nearby ones are shown.
   const markerLabels = markers.map((m) => {
     const label = createLabel(m.title, m.featured ? 0.5 : 0.4);
@@ -360,30 +224,37 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     scene.add(label);
     return label;
   });
-  ZONES.forEach((i, n) => {
-    const island = createIsland(i.r, n + 1);
-    island.position.set(i.x, 0, i.z);
-    const label = createLabel(i.label, 0.9);
-    label.position.set(0, 9, 0);
-    island.add(label);
-    scene.add(island);
+  ZONES.forEach((z) => {
+    const label = createLabel(z.label, 0.9);
+    label.position.set(z.x, world.peaks[z.id] + 6.5, z.z);
+    scene.add(label);
   });
-  scene.add(createRocks(rocks));
   const title = createFloorText('BAGUS WEDANTA', 30);
   title.position.x = SPAWN.x;
   title.position.z = SPAWN.z - 13;
   scene.add(title);
-  onProgress(0.8);
+  onProgress(0.85);
 
   const boat = createBoat(SPAWN.x, SPAWN.z, SPAWN.heading);
   const jukung = createJukung();
   scene.add(jukung.root);
+  const boatShadow = createBlobShadow();
+  scene.add(boatShadow);
+  const wake = createWake(170);
+  scene.add(wake.mesh);
+
+  /** Sea surface (height + slope) at a point, with the same calming near land as the shader. */
+  const ws: WaveSample = { h: 0, sx: 0, sz: 0 };
+  let time = 0;
+  const sea = (x: number, z: number) => waveSample(x, z, time, damping(field.distance(x, z)), ws);
+  const seaHeight = (x: number, z: number) => sea(x, z).h;
 
   // Camera rig: fixed world orientation, follows with damping and a small look-ahead.
   const OFFSET = new Vector3(0, 30, 24);
   const target = new Vector3(boat.x, 0, boat.z);
 
   const input = new Input(hud);
+  const sound = new Soundtrack();
   let hop = 0;
   let near: Marker | null = null;
   let running = false;
@@ -420,9 +291,28 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     },
   });
 
+  // Sound toggle in the top bar (audio itself starts on the "set sail" gesture).
+  const soundBtn = document.createElement('button');
+  soundBtn.type = 'button';
+  soundBtn.id = 'btn-sound';
+  const renderSound = () => {
+    soundBtn.textContent = sound.muted ? '♪ Off' : '♪ On';
+    soundBtn.setAttribute('aria-pressed', String(!sound.muted));
+    soundBtn.title = sound.muted ? 'Turn music on' : 'Turn music off';
+  };
+  soundBtn.addEventListener('click', () => {
+    sound.setMuted(!sound.muted);
+    sound.start();
+    renderSound();
+    soundBtn.blur();
+  });
+  renderSound();
+  hud.querySelector('#topbar')?.append(soundBtn);
+
   // Panel open/close keeps the URL hash in sync (#projects/kawal), so links are shareable and Back closes it.
   const openPanel = (m: Marker, pushHistory = true) => {
     ui.openPanel(m);
+    sound.chime();
     input.enabled = false;
     if (pushHistory && location.hash !== `#${m.key}`) history.pushState({ panel: m.key }, '', `#${m.key}`);
   };
@@ -447,7 +337,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   input.onReset = () => teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
   input.onAction = () => {
     if (near) openPanel(near);
-    else hop = hop > 0 ? hop : 1; // a little jump when there is nothing to open
+    else if (hop <= 0) {
+      hop = 1; // a little jump when there is nothing to open
+      sound.splash();
+    }
   };
 
   // Deep link: start right in front of the marker; the panel opens once the scene is revealed.
@@ -480,12 +373,20 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let frames = 0;
   let fpsTime = 0;
 
-  let time = 0;
   let acc = 0;
   let last = 0;
   let raf = 0;
   let prevU = 0;
   let pitch = 0;
+  let wakeClock = 0;
+  let lastSpeed = -1;
+
+  const foamBurst = (x: number, z: number, n: number, speed: number, alpha: number) => {
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+      wake.spawn(x, z, Math.cos(a) * speed, Math.sin(a) * speed, 1.2 + Math.random() * 0.5, 0.9, alpha);
+    }
+  };
 
   const update = (dt: number) => {
     time += dt;
@@ -496,31 +397,71 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       impact = Math.max(impact, collideBoat(boat, colliders, WORLD_RADIUS));
       acc -= FIXED_DT;
     }
+    const fx = -Math.sin(boat.heading);
+    const fz = -Math.cos(boat.heading);
+    const rx = Math.cos(boat.heading);
+    const rz = -Math.sin(boat.heading);
     if (impact > 2) {
       shake = Math.min(1, shake + impact / BOAT.maxSpeed);
+      sound.bump(impact / BOAT.maxSpeed);
+      foamBurst(boat.x + fx * 2.4, boat.z + fz * 2.4, 8, 2 + impact * 0.2, 0.7);
       if (input.isTouchUI() && impact > 5) navigator.vibrate?.(25);
     }
 
-    // Boat visuals: bob on the wave, bow up under acceleration, lean into turns, hop on action.
+    // Boat: ride the wave (height, pitch and roll from the surface slope), bow up under throttle, lean into turns, hop.
+    const w = sea(boat.x, boat.z);
+    const slopeF = w.sx * fx + w.sz * fz;
+    const slopeR = w.sx * rx + w.sz * rz;
     const accel = (boat.u - prevU) / Math.max(dt, 1e-3);
     prevU = boat.u;
     pitch = MathUtils.lerp(pitch, MathUtils.clamp((boat.u / BOAT.maxSpeed) * 0.06 + accel * 0.004, -0.12, 0.2), 1 - Math.exp(-6 * dt));
+    const prevHop = hop;
     hop = Math.max(0, hop - dt * 2.5);
+    if (prevHop > 0 && hop === 0) foamBurst(boat.x, boat.z, 12, 2.4, 0.8);
     const hopY = hop > 0 ? Math.sin((1 - hop) * Math.PI) * 1.2 : 0;
-    jukung.root.position.set(boat.x, waveHeight(boat.x, boat.z, time) + 0.1 + hopY, boat.z);
+    jukung.root.position.set(boat.x, w.h + 0.12 + hopY, boat.z);
     jukung.root.rotation.y = boat.heading;
-    jukung.body.rotation.x = pitch + Math.sin(time * 1.7) * 0.03;
-    jukung.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.sin(time * 1.3) * 0.03;
+    jukung.body.rotation.x = pitch + Math.atan(slopeF) * 0.9;
+    jukung.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9;
+    jukung.sail.rotation.y = 0.5 + Math.sin(time * 0.9) * 0.04 + MathUtils.clamp(boat.angVel * 0.15, -0.2, 0.2);
+    boatShadow.position.set(boat.x, w.h + 0.16, boat.z);
+    boatShadow.rotation.y = boat.heading;
+    boatShadow.visible = hop === 0 || hopY < 0.6;
+
+    // Wake: foam peeling off the stern and the bow in a V, plus small ripples when drifting.
+    const speed = Math.abs(boat.u);
+    wakeClock += dt;
+    if (wakeClock > 0.05) {
+      wakeClock = 0;
+      const k = Math.min(1, speed / 8);
+      if (speed > 1.2) {
+        for (const side of [-1, 1]) {
+          const out = 0.8 + speed * 0.07;
+          wake.spawn(boat.x - fx * 2.5 + rx * side * 0.4, boat.z - fz * 2.5 + rz * side * 0.4, rx * side * out - fx * 0.4, rz * side * out - fz * 0.4, 2.3, 1.0 + speed * 0.05, 0.6 * k);
+          wake.spawn(boat.x + fx * 2.0 + rx * side * 0.5, boat.z + fz * 2.0 + rz * side * 0.5, rx * side * (1.3 + speed * 0.09), rz * side * (1.3 + speed * 0.09), 1.0, 0.7, 0.5 * k);
+          wake.spawn(boat.x + fx * 1.6 + rx * side * 2.25, boat.z + fz * 1.6 + rz * side * 2.25, rx * side * 0.6, rz * side * 0.6, 0.8, 0.5, 0.45 * k);
+        }
+      } else if (Math.random() < 0.08) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        wake.spawn(boat.x + rx * side * 1.2, boat.z + rz * side * 1.2, rx * side * 0.3, rz * side * 0.3, 1.8, 0.8, 0.25);
+      }
+    }
+    wake.update(dt, seaHeight);
+    const sp = Math.round(Math.min(1, speed / BOAT.maxSpeed) * 50) / 50;
+    if (sp !== lastSpeed) {
+      sound.setSpeed(sp);
+      lastSpeed = sp;
+    }
 
     // Camera
     const v = boatVelocity(boat);
-    const k = 1 - Math.exp(-5 * dt);
+    const kc = 1 - Math.exp(-5 * dt);
     // With a panel open, shift the view so the boat stays visible beside the side sheet / above the bottom sheet.
     const sheet = innerWidth <= 640;
     const shiftX = ui.openKey && !sheet ? 9 * zoom : 0;
     const shiftZ = ui.openKey && sheet ? 15 * zoom : 0;
-    target.x += (boat.x + v.x * 0.45 + shiftX - target.x) * k;
-    target.z += (boat.z + v.z * 0.45 + shiftZ - target.z) * k;
+    target.x += (boat.x + v.x * 0.45 + shiftX - target.x) * kc;
+    target.z += (boat.z + v.z * 0.45 + shiftZ - target.z) * kc;
     if (running) introZoom += (1 - introZoom) * (1 - Math.exp(-1.6 * dt));
     shake = Math.max(0, shake - dt * 2.5);
     camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
@@ -528,7 +469,17 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
     camera.lookAt(target);
 
-    (water.material as ShaderMaterial).uniforms.uTime.value = time;
+    // Sun and its shadow frustum follow the view (snapped to whole metres to avoid shimmering).
+    const sx = Math.round(target.x);
+    const sz = Math.round(target.z);
+    sun.position.set(sx + SUN_DIR.x * 90, SUN_DIR.y * 90, sz + SUN_DIR.z * 90);
+    sun.target.position.set(sx, 0, sz);
+
+    water.uniforms.uTime.value = time;
+    water.follow(target.x, target.z);
+    wind.value = time;
+    world.update(time);
+    buoys.update(sea, time);
 
     // Markers: prompt for the nearest one, titles for the ones around the boat.
     near = running && !ui.openKey ? nearestMarker(markers, boat.x, boat.z) : null;
@@ -549,15 +500,16 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       frames++;
       fpsTime += dt;
       if (fpsTime > 0.5) {
-        fpsEl.textContent = `${Math.round(frames / fpsTime)} fps · ${renderer.info.render.calls} calls`;
+        fpsEl.textContent = `${Math.round(frames / fpsTime)} fps · ${renderer.info.render.calls} calls · ${Math.round(renderer.info.render.triangles / 1000)}k tris`;
         frames = fpsTime = 0;
       }
     }
   };
 
-  // Stop rendering completely while the tab is hidden.
+  // Stop rendering (and the music) completely while the tab is hidden.
   document.addEventListener('visibilitychange', () => {
     if (!running) return;
+    sound.pause(document.hidden);
     if (document.hidden) cancelAnimationFrame(raf);
     else {
       last = performance.now();
@@ -578,6 +530,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       running = true;
       input.enabled = true;
       ui.enabled = true;
+      sound.start();
       last = performance.now();
       raf = requestAnimationFrame(frame);
       if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);

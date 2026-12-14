@@ -1,0 +1,393 @@
+/**
+ * Sound, synthesised live with WebAudio (0 KB of audio files):
+ * - a generative lo-fi loop at 72 BPM: Rhodes-like chords (Fmaj7 · Em7 · Dm9 · Cmaj9), soft bass,
+ *   swung drums, a sparse pentatonic melody, vinyl crackle and a touch of reverb;
+ * - ocean ambience (low surf that swells and washes) and a water rush that follows the boat's speed;
+ * - small effects: bump, chime when a panel opens, splash on hop.
+ * Browsers only allow audio after a user gesture, so it starts on "set sail". Mute is remembered.
+ */
+const STORE = 'sound';
+const BPM = 72;
+const STEP = 60 / BPM / 4; // one 16th note
+
+const midi = (n: number) => 440 * 2 ** ((n - 69) / 12);
+
+const CHORDS = [
+  { notes: [53, 57, 60, 64], bass: 41 }, // Fmaj7
+  { notes: [52, 55, 59, 62], bass: 40 }, // Em7
+  { notes: [50, 53, 57, 60, 64], bass: 38 }, // Dm9
+  { notes: [48, 52, 55, 59, 62], bass: 36 }, // Cmaj9
+];
+const SCALE = [72, 74, 76, 79, 81, 84, 86]; // C major pentatonic, over the chords
+const WALK = [-2, -1, -1, 0, 1, 1, 2];
+
+export class Soundtrack {
+  muted: boolean;
+  private ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private music!: GainNode;
+  private fx!: GainNode;
+  private verb!: ConvolverNode;
+  private noise!: AudioBuffer;
+  private rush!: GainNode;
+  private next = 0;
+  private step = 0;
+  private melody = 2;
+
+  constructor() {
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem(STORE);
+    } catch {
+      /* storage blocked: default to sound on */
+    }
+    this.muted = stored === 'off';
+  }
+
+  start() {
+    if (this.ctx) return;
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return;
+    const ctx = (this.ctx = new AC());
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18;
+    comp.ratio.value = 3;
+    comp.connect(ctx.destination);
+    this.master = ctx.createGain();
+    this.master.gain.value = 0;
+    this.master.connect(comp);
+    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, ctx.currentTime + 0.1, 1.2); // slow fade in
+
+    const len = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = this.noise.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+
+    // Small room reverb from a decaying noise impulse.
+    this.verb = ctx.createConvolver();
+    const ir = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 2.6), ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ir.getChannelData(ch);
+      for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) ** 3;
+    }
+    this.verb.buffer = ir;
+    const wet = ctx.createGain();
+    wet.gain.value = 0.32;
+    this.verb.connect(wet).connect(this.master);
+
+    const warm = ctx.createBiquadFilter();
+    warm.type = 'lowpass';
+    warm.frequency.value = 3800;
+    this.music = ctx.createGain();
+    this.music.gain.value = 0.55;
+    this.music.connect(warm).connect(this.master);
+
+    this.fx = ctx.createGain();
+    this.fx.gain.value = 0.7;
+    this.fx.connect(this.master);
+
+    this.ocean();
+    this.vinyl();
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 650;
+    bp.Q.value = 0.6;
+    this.rush = ctx.createGain();
+    this.rush.gain.value = 0;
+    this.loop(this.noise, 0.8).connect(bp).connect(this.rush).connect(this.fx);
+
+    this.next = ctx.currentTime + 0.4;
+    window.setInterval(() => this.schedule(), 25);
+  }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    try {
+      localStorage.setItem(STORE, muted ? 'off' : 'on');
+    } catch {
+      /* ignore */
+    }
+    if (this.ctx) this.master.gain.setTargetAtTime(muted ? 0 : 0.9, this.ctx.currentTime, 0.25);
+  }
+
+  /** Silence everything while the tab is hidden. */
+  pause(hidden: boolean) {
+    if (!this.ctx) return;
+    if (hidden) void this.ctx.suspend();
+    else void this.ctx.resume();
+  }
+
+  /** 0..1, the boat's speed: water rushing past the hull. */
+  setSpeed(v: number) {
+    if (this.ctx) this.rush.gain.setTargetAtTime(Math.min(1, v) * 0.06, this.ctx.currentTime, 0.25);
+  }
+
+  bump(strength: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const k = Math.min(1, strength);
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(95, t);
+    o.frequency.exponentialRampToValueAtTime(38, t + 0.25);
+    const g = this.envelope(t, 0.5 * k, 0.005, 0.12);
+    o.connect(g).connect(this.fx);
+    o.start(t);
+    o.stop(t + 1);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 500;
+    this.noiseHit(t, 0.4).connect(lp).connect(this.envelope(t, 0.35 * k, 0.003, 0.08)).connect(this.fx);
+  }
+
+  chime() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    [88, 95].forEach((n, i) => {
+      const f = midi(n);
+      const g = this.envelope(t + i * 0.09, 0.07, 0.004, 0.45);
+      for (const [mult, amp] of [
+        [1, 1],
+        [2.76, 0.3],
+      ]) {
+        const o = ctx.createOscillator();
+        o.frequency.value = f * mult;
+        const a = ctx.createGain();
+        a.gain.value = amp;
+        o.connect(a).connect(g);
+        o.start(t + i * 0.09);
+        o.stop(t + 3);
+      }
+      g.connect(this.fx);
+      g.connect(this.verb);
+    });
+  }
+
+  splash() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.9;
+    bp.frequency.setValueAtTime(1600, t);
+    bp.frequency.exponentialRampToValueAtTime(380, t + 0.45);
+    this.noiseHit(t, 0.8).connect(bp).connect(this.envelope(t, 0.3, 0.01, 0.16)).connect(this.fx);
+  }
+
+  // ------------------------------------------------------------ building blocks
+
+  private loop(buffer: AudioBuffer, rate = 1) {
+    const src = this.ctx!.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    src.playbackRate.value = rate;
+    src.start();
+    return src;
+  }
+
+  private noiseHit(t: number, dur: number) {
+    const src = this.ctx!.createBufferSource();
+    src.buffer = this.noise;
+    src.start(t, Math.random() * 1.5, dur);
+    return src;
+  }
+
+  /** Gain node with an attack-then-exponential-decay envelope. */
+  private envelope(t: number, peak: number, attack: number, decay: number) {
+    const g = this.ctx!.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + attack);
+    g.gain.setTargetAtTime(0, t + attack, decay);
+    return g;
+  }
+
+  private ocean() {
+    const ctx = this.ctx!;
+    // Low surf that swells and recedes every ~9 s.
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 460;
+    const surf = ctx.createGain();
+    surf.gain.value = 0.2;
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.11;
+    const depth = ctx.createGain();
+    depth.gain.value = 0.13;
+    lfo.connect(depth).connect(surf.gain);
+    lfo.start();
+    this.loop(this.noise, 0.5).connect(lp).connect(surf).connect(this.master);
+    // The fizz of the wash, a little after each swell.
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 2400;
+    bp.Q.value = 0.4;
+    const wash = ctx.createGain();
+    wash.gain.value = 0.022;
+    const lfo2 = ctx.createOscillator();
+    lfo2.frequency.value = 0.11;
+    const depth2 = ctx.createGain();
+    depth2.gain.value = 0.02;
+    lfo2.connect(depth2).connect(wash.gain);
+    lfo2.start(ctx.currentTime + 1.6);
+    this.loop(this.noise, 1.07).connect(bp).connect(wash).connect(this.master);
+  }
+
+  private vinyl() {
+    const ctx = this.ctx!;
+    const len = ctx.sampleRate * 3;
+    const b = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = b.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() < 0.0004 ? (Math.random() * 2 - 1) * 0.6 : (Math.random() * 2 - 1) * 0.01;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 1200;
+    const g = ctx.createGain();
+    g.gain.value = 0.16;
+    this.loop(b).connect(hp).connect(g).connect(this.music);
+  }
+
+  // ------------------------------------------------------------ sequencer
+
+  private schedule() {
+    const ctx = this.ctx!;
+    if (ctx.state !== 'running') return;
+    if (this.next < ctx.currentTime) this.next = ctx.currentTime + 0.05; // after a pause, do not play a backlog
+    while (this.next < ctx.currentTime + 0.15) {
+      this.play(this.step, this.next);
+      this.step++;
+      this.next += STEP;
+    }
+  }
+
+  private play(n: number, t: number) {
+    const bar = Math.floor(n / 16);
+    const s = n % 16;
+    const chord = CHORDS[bar % CHORDS.length];
+    const swung = t + (s % 4 === 2 ? STEP * 0.3 : 0); // lazy swing on the off-beat 8ths
+
+    if (s === 0) {
+      chord.notes.forEach((m, i) => this.keys(midi(m), t + i * 0.03, STEP * 15));
+      this.bass(midi(chord.bass), t, STEP * 7);
+    }
+    if (s === 10) this.bass(midi(chord.bass + (bar % 2 ? 7 : 12)), swung, STEP * 5);
+
+    if (bar >= 2) {
+      // drums come in after two bars
+      if (s === 0 || s === 10 || (s === 7 && bar % 2 === 1)) this.kick(s === 10 ? swung : t);
+      if (s === 4 || s === 12) this.snare(t + 0.012);
+      if (s % 2 === 0) this.hat(swung, s % 4 === 0 ? 0.05 : 0.028);
+    }
+
+    if (bar >= 1 && bar % 8 < 6 && s % 2 === 0 && Math.random() < (s % 4 === 0 ? 0.4 : 0.2)) {
+      this.melody = Math.max(0, Math.min(SCALE.length - 1, this.melody + WALK[Math.floor(Math.random() * WALK.length)]));
+      this.pluck(midi(SCALE[this.melody]), swung);
+    }
+  }
+
+  private keys(f: number, t: number, dur: number) {
+    const ctx = this.ctx!;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.06, t + 0.02);
+    g.gain.setTargetAtTime(0.03, t + 0.02, 0.7);
+    g.gain.setTargetAtTime(0, t + dur, 0.35);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1500;
+    const o1 = ctx.createOscillator();
+    o1.frequency.value = f;
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.value = f * 2;
+    o2.detune.value = 5;
+    const bell = ctx.createGain();
+    bell.gain.value = 0.16;
+    o1.connect(g);
+    o2.connect(bell).connect(g);
+    g.connect(lp);
+    lp.connect(this.music);
+    lp.connect(this.verb);
+    o1.start(t);
+    o2.start(t);
+    o1.stop(t + dur + 2);
+    o2.stop(t + dur + 2);
+  }
+
+  private bass(f: number, t: number, dur: number) {
+    const ctx = this.ctx!;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.2, t + 0.03);
+    g.gain.setTargetAtTime(0.12, t + 0.03, 0.4);
+    g.gain.setTargetAtTime(0, t + dur, 0.12);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 380;
+    const o = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.value = f;
+    o.connect(lp).connect(g).connect(this.music);
+    o.start(t);
+    o.stop(t + dur + 1);
+  }
+
+  private kick(t: number) {
+    const ctx = this.ctx!;
+    const o = ctx.createOscillator();
+    o.frequency.setValueAtTime(115, t);
+    o.frequency.exponentialRampToValueAtTime(42, t + 0.12);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+    o.connect(g).connect(this.music);
+    o.start(t);
+    o.stop(t + 0.5);
+  }
+
+  private snare(t: number) {
+    const ctx = this.ctx!;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1700;
+    bp.Q.value = 0.8;
+    const g = this.envelope(t, 0.14, 0.002, 0.07);
+    this.noiseHit(t, 0.4).connect(bp).connect(g);
+    g.connect(this.music);
+    g.connect(this.verb);
+    const body = ctx.createOscillator();
+    body.type = 'triangle';
+    body.frequency.value = 190;
+    body.connect(this.envelope(t, 0.06, 0.002, 0.04)).connect(this.music);
+    body.start(t);
+    body.stop(t + 0.3);
+  }
+
+  private hat(t: number, vol: number) {
+    const ctx = this.ctx!;
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 7500;
+    this.noiseHit(t, 0.15).connect(hp).connect(this.envelope(t, vol, 0.001, 0.025)).connect(this.music);
+  }
+
+  private pluck(f: number, t: number) {
+    const ctx = this.ctx!;
+    const g = this.envelope(t, 0.05, 0.005, 0.32);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2600;
+    const o = ctx.createOscillator();
+    o.type = 'triangle';
+    o.frequency.value = f;
+    o.connect(lp).connect(g);
+    g.connect(this.music);
+    g.connect(this.verb);
+    o.start(t);
+    o.stop(t + 2.5);
+  }
+}

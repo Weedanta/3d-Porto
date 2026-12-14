@@ -47,6 +47,36 @@ export const ZONES: readonly Zone[] = [
 
 const zone = (id: ZoneId) => ZONES.find((z) => z.id === id)!;
 
+/** Deterministic PRNG (mulberry32) so the world looks the same on every visit. */
+export function rng(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export const SHAPE_SAMPLES = 64;
+
+/**
+ * Organic island outline: a sum of random harmonics, scaled so the radius stays within [0.62r, r].
+ * zone.r is therefore the island's maximum extent, which keeps marker placement valid.
+ */
+export function islandShape(r: number, seed: number, wobble = 1): number[] {
+  const rand = rng(seed);
+  const waves = [2, 3, 4, 5, 7].map((k) => ({ k, a: (0.4 + rand() * 0.6) / k, p: rand() * Math.PI * 2 }));
+  const raw = Array.from({ length: SHAPE_SAMPLES }, (_, i) => {
+    const t = (i / SHAPE_SAMPLES) * Math.PI * 2;
+    return waves.reduce((s, w) => s + w.a * Math.sin(w.k * t + w.p), 0);
+  });
+  const max = Math.max(...raw.map(Math.abs)) || 1;
+  return raw.map((v) => r * (0.81 + 0.19 * wobble * (v / max)));
+}
+
+/** Outline of every content island, keyed by zone. */
+export const ISLAND_SHAPES = Object.fromEntries(ZONES.map((z, i) => [z.id, islandShape(z.r, 101 + i * 37)])) as Record<ZoneId, number[]>;
+
 export interface Marker {
   /** URL hash key: "contact", "projects/kawal" */
   key: string;

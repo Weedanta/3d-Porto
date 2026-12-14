@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { APPROACH_DIST, approachPoint, buildMarkers, content, markerFromHash, nearestMarker, validateLayout, zoneEntry } from './layout';
+import {
+  APPROACH_DIST,
+  approachPoint,
+  buildMarkers,
+  content,
+  ISLAND_SHAPES,
+  islandShape,
+  markerFromHash,
+  nearestMarker,
+  SHAPE_SAMPLES,
+  validateLayout,
+  zoneEntry,
+  ZONES,
+} from './layout';
 import { forward } from './sim';
 
 const markers = buildMarkers(content);
@@ -35,6 +48,27 @@ describe('buildMarkers', () => {
   it('validateLayout catches overlapping markers', () => {
     const [a] = markers;
     expect(validateLayout([a, { ...a, key: 'copy' }]).length).toBeGreaterThan(0);
+  });
+});
+
+describe('islandShape', () => {
+  it('stays within [0.62r, r] so markers around the island remain valid', () => {
+    for (const z of ZONES) {
+      const radii = ISLAND_SHAPES[z.id];
+      expect(radii).toHaveLength(SHAPE_SAMPLES);
+      expect(Math.max(...radii)).toBeLessThanOrEqual(z.r + 1e-9);
+      expect(Math.min(...radii)).toBeGreaterThanOrEqual(z.r * 0.62 - 1e-9);
+    }
+  });
+
+  it('islands are not round and not identical', () => {
+    const spread = (r: number[]) => Math.max(...r) - Math.min(...r);
+    for (const z of ZONES) expect(spread(ISLAND_SHAPES[z.id])).toBeGreaterThan(z.r * 0.25);
+    expect(ISLAND_SHAPES.profile).not.toEqual(ISLAND_SHAPES.projects);
+  });
+
+  it('is deterministic', () => {
+    expect(islandShape(10, 5)).toEqual(islandShape(10, 5));
   });
 });
 

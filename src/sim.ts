@@ -115,13 +115,31 @@ export interface CircleCollider {
   r: number;
 }
 
+/** Star-shaped outline: radii sampled evenly over the angle atan2(dz, dx) ∈ [0, 2π). Used for organic islands. */
+export interface BlobCollider {
+  x: number;
+  z: number;
+  radii: readonly number[];
+}
+
+export type Collider = CircleCollider | BlobCollider;
+
+/** Outline radius of a blob in a direction (linear interpolation between samples). */
+export function blobRadius(radii: readonly number[], angle: number): number {
+  const n = radii.length;
+  const t = ((((angle / (Math.PI * 2)) % 1) + 1) % 1) * n;
+  const i = Math.floor(t);
+  const f = t - i;
+  return radii[i % n] * (1 - f) + radii[(i + 1) % n] * f;
+}
+
 const RESTITUTION = 0.35;
 
 /**
- * Resolves the boat against static circles and the circular world edge.
+ * Resolves the boat against static circles/blobs and the circular world edge.
  * Returns the strongest impact speed (m/s) this step, 0 if nothing was hit.
  */
-export function collideBoat(s: BoatState, colliders: readonly CircleCollider[], worldRadius: number): number {
+export function collideBoat(s: BoatState, colliders: readonly Collider[], worldRadius: number): number {
   let impact = 0;
   const bounce = (nx: number, nz: number, depth: number) => {
     s.x += nx * depth;
@@ -141,7 +159,8 @@ export function collideBoat(s: BoatState, colliders: readonly CircleCollider[], 
   for (const c of colliders) {
     const dx = s.x - c.x;
     const dz = s.z - c.z;
-    const min = c.r + BOAT.radius;
+    const r = 'radii' in c ? blobRadius(c.radii, Math.atan2(dz, dx)) : c.r;
+    const min = r + BOAT.radius;
     const d2 = dx * dx + dz * dz;
     if (d2 >= min * min) continue;
     const d = Math.sqrt(d2) || 1e-6;

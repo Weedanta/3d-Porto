@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOAT,
+  blobRadius,
   collideBoat,
   createBoat,
   FIXED_DT,
@@ -81,6 +82,24 @@ describe('collideBoat', () => {
     b.u = 5;
     collideBoat(b, [], 100);
     expect(Math.hypot(b.x, b.z)).toBeLessThanOrEqual(100 - BOAT.radius + 1e-9);
+  });
+
+  it('collides with an organic (blob) outline using the radius in that direction', () => {
+    // radius 4 toward +x (angle 0), 8 everywhere else
+    const radii = Array.from({ length: 64 }, (_, i) => (i === 0 ? 4 : 8));
+    const near = createBoat(5, 0); // inside the bulge-free side → touching the 4-unit lobe
+    collideBoat(near, [{ x: 0, z: 0, radii }], 100);
+    expect(near.x).toBeCloseTo(4 + BOAT.radius);
+    const clear = createBoat(0, 10); // radius 8 + boat 1.4 = 9.4 < 10
+    collideBoat(clear, [{ x: 0, z: 0, radii }], 100);
+    expect(clear.z).toBe(10);
+  });
+
+  it('blobRadius interpolates and wraps around', () => {
+    const radii = [2, 4, 6, 8];
+    expect(blobRadius(radii, 0)).toBe(2);
+    expect(blobRadius(radii, Math.PI / 4)).toBeCloseTo(3);
+    expect(blobRadius(radii, -Math.PI / 4)).toBeCloseTo(5); // between 8 and 2
   });
 
   it('ignores colliders that are not touching', () => {
