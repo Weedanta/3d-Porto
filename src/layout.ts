@@ -1,0 +1,167 @@
+/**
+ * World layout + content → markers. Pure (no DOM, no Three.js) and unit-tested.
+ * Adding a project or job only means editing content.json: markers are placed automatically.
+ */
+import data from './content/content.json';
+
+// ---------------------------------------------------------------- content types (PRD §6.4)
+
+export type LinkKind = 'live' | 'github' | 'video' | 'other';
+export interface Link { label: string; url: string; kind: LinkKind }
+export interface Experience { id: string; org: string; role: string; location: string; start: string; end?: string; bullets: string[]; tech: string[] }
+export interface Project { id: string; title: string; summary: string; tech: string[]; links: Link[]; featured: boolean; year?: number; image?: string }
+export interface Content {
+  profile: { fullName: string; name: string; headline: string; role: string; bio: string[]; location: string; easterEggs: string[] };
+  education: { school: string; program: string; start: string; end?: string; gpa?: string }[];
+  experience: Experience[];
+  projects: Project[];
+  skills: { group: 'tools' | 'hard' | 'soft' | 'language'; items: string[] }[];
+  achievements: { title: string; issuer: string; year?: number; url?: string }[];
+  github: { contributionsLastYear: number; longestStreak: number };
+  contact: { email: string; github: string; linkedin: string; cvUrl: string };
+  bottles: { id: string; message: string }[];
+}
+
+export const content = data as Content;
+
+// ---------------------------------------------------------------- world
+
+export const WORLD_RADIUS = 160;
+export const SPAWN = { x: 0, z: 10, heading: 0 };
+
+export type Section = 'profile' | 'experience' | 'projects' | 'skills' | 'achievements' | 'contact';
+export type ZoneId = 'profile' | 'projects' | 'skills' | 'achievements' | 'career' | 'contact' | 'games';
+
+export interface Zone { id: ZoneId; label: string; x: number; z: number; r: number }
+
+/** PRD §3.2 map. */
+export const ZONES: readonly Zone[] = [
+  { id: 'profile', label: 'About', x: 0, z: -50, r: 11 },
+  { id: 'projects', label: 'Project Isles', x: 68, z: -28, r: 13 },
+  { id: 'skills', label: 'Skill Cargo', x: -68, z: -28, r: 10 },
+  { id: 'achievements', label: 'Achievements', x: 0, z: -112, r: 10 },
+  { id: 'career', label: 'Career Harbor', x: 0, z: 62, r: 11 },
+  { id: 'contact', label: 'Contact', x: 72, z: 60, r: 9 },
+  { id: 'games', label: 'Mini-games', x: -72, z: 60, r: 11 },
+];
+
+const zone = (id: ZoneId) => ZONES.find((z) => z.id === id)!;
+
+export interface Marker {
+  /** URL hash key: "contact", "projects/kawal" */
+  key: string;
+  section: Section;
+  id?: string;
+  title: string;
+  zone: ZoneId;
+  x: number;
+  z: number;
+  featured: boolean;
+}
+
+/** Radius of the buoy collider, and how close the boat must be to interact. */
+export const MARKER_RADIUS = 0.8;
+export const TRIGGER_RADIUS = 6;
+export const APPROACH_DIST = 4;
+
+const SINGLE: { section: Section; zone: ZoneId; title: string }[] = [
+  { section: 'profile', zone: 'profile', title: 'About me' },
+  { section: 'skills', zone: 'skills', title: 'Skills' },
+  { section: 'achievements', zone: 'achievements', title: 'Achievements' },
+  { section: 'contact', zone: 'contact', title: 'Contact & CV' },
+];
+
+/** Puts n points on a circle around a zone, starting on the side that faces the world centre. */
+function ring(z: Zone, radius: number, n: number) {
+  const start = Math.atan2(-z.z, -z.x); // direction toward the origin
+  return Array.from({ length: n }, (_, i) => {
+    const a = start + (i / n) * Math.PI * 2;
+    return { x: z.x + Math.cos(a) * radius, z: z.z + Math.sin(a) * radius };
+  });
+}
+
+/** Sort key for "YYYY" / "YYYY-MM". */
+const dateKey = (d: string) => (d.length === 4 ? `${d}-00` : d);
+
+export function buildMarkers(c: Content): Marker[] {
+  const markers: Marker[] = [];
+
+  for (const s of SINGLE) {
+    const [p] = ring(zone(s.zone), zone(s.zone).r + 5, 1);
+    markers.push({ key: s.section, section: s.section, title: s.title, zone: s.zone, featured: true, ...p });
+  }
+
+  // Career: a timeline ring, oldest first.
+  const jobs = [...c.experience].sort((a, b) => dateKey(a.start).localeCompare(dateKey(b.start)));
+  const career = zone('career');
+  ring(career, career.r + 7, jobs.length).forEach((p, i) => {
+    const j = jobs[i];
+    markers.push({ key: `experience/${j.id}`, section: 'experience', id: j.id, title: j.org, zone: 'career', featured: false, ...p });
+  });
+
+  // Projects: featured on the inner ring, the rest on an outer ring.
+  const isles = zone('projects');
+  const featured = c.projects.filter((p) => p.featured);
+  const rest = c.projects.filter((p) => !p.featured);
+  const place = (list: Project[], radius: number) =>
+    ring(isles, radius, list.length).forEach((p, i) =>
+      markers.push({ key: `projects/${list[i].id}`, section: 'projects', id: list[i].id, title: list[i].title, zone: 'projects', featured: list[i].featured, ...p }),
+    );
+  place(featured, isles.r + 7);
+  // Ring gap (11) > approach distance (4) + trigger radius (6): arriving at a buoy never prompts its neighbour.
+  place(rest, isles.r + 18);
+
+  return markers;
+}
+
+/** Returns human-readable problems; an empty list means the layout is valid. */
+export function validateLayout(markers: readonly Marker[]): string[] {
+  const errors: string[] = [];
+  const keys = new Set<string>();
+  for (const m of markers) {
+    if (keys.has(m.key)) errors.push(`duplicate marker ${m.key}`);
+    keys.add(m.key);
+    if (Math.hypot(m.x, m.z) > WORLD_RADIUS - 12) errors.push(`${m.key} is too close to the world edge`);
+    for (const z of ZONES) if (Math.hypot(m.x - z.x, m.z - z.z) < z.r + 3) errors.push(`${m.key} overlaps island ${z.id}`);
+    if (Math.hypot(m.x - SPAWN.x, m.z - SPAWN.z) < 12) errors.push(`${m.key} blocks the spawn`);
+  }
+  for (let i = 0; i < markers.length; i++)
+    for (let j = i + 1; j < markers.length; j++)
+      if (Math.hypot(markers[i].x - markers[j].x, markers[i].z - markers[j].z) < 7) errors.push(`${markers[i].key} and ${markers[j].key} are too close`);
+  return errors;
+}
+
+export function nearestMarker(markers: readonly Marker[], x: number, z: number, maxDist = TRIGGER_RADIUS): Marker | null {
+  let best: Marker | null = null;
+  let bestD = maxDist;
+  for (const m of markers) {
+    const d = Math.hypot(m.x - x, m.z - z);
+    if (d <= bestD) {
+      best = m;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
+/** Where the boat appears when travelling to a marker: just outside it, bow facing it. */
+export function approachPoint(m: Marker) {
+  const zc = zone(m.zone);
+  let dx = m.x - zc.x;
+  let dz = m.z - zc.z;
+  const len = Math.hypot(dx, dz) || 1;
+  dx /= len;
+  dz /= len;
+  // forward(h) = (-sin h, -cos h) must point from the boat back to the marker (= -dir)
+  return { x: m.x + dx * APPROACH_DIST, z: m.z + dz * APPROACH_DIST, heading: Math.atan2(dx, dz) };
+}
+
+export function markerFromHash(markers: readonly Marker[], hash: string): Marker | null {
+  const key = decodeURIComponent(hash.replace(/^#\/?/, ''));
+  return key ? markers.find((m) => m.key === key) ?? null : null;
+}
+
+/** First marker of a zone (for the map / fast travel). */
+export function zoneEntry(markers: readonly Marker[], id: ZoneId): Marker | null {
+  return markers.find((m) => m.zone === id) ?? null;
+}

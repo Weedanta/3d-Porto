@@ -14,7 +14,8 @@
       body { font: 500 15px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: var(--foam); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
       canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; touch-action: none;
         clip-path: circle(0% at 50% 50%); }
-      html.sailing canvas#scene { clip-path: circle(150% at 50% 50%); transition: clip-path 1.4s cubic-bezier(.6, 0, .2, 1); }
+      html.sailing canvas#scene { clip-path: circle(150% at 50% 50%); transition: clip-path 1.4s cubic-bezier(.6, 0, .2, 1), opacity .2s; }
+      html.fading canvas#scene { opacity: 0; }
 
       #boot { position: fixed; inset: 0; z-index: 0; display: grid; place-content: center; justify-items: center; gap: 28px; }
       .ripple { position: relative; width: 96px; height: 96px; }
@@ -67,6 +68,61 @@
         .joy-base { width: 150px; height: 150px; left: -75px; top: -75px; }
         .joy-knob { left: 42px; top: 42px; width: 62px; height: 62px; }
       }
+      /* Top bar, marker prompt */
+      #topbar { position: absolute; left: max(14px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top)); display: flex; gap: 8px; }
+      #topbar > * { font: 600 13px system-ui; color: var(--foam); background: rgba(16, 60, 78, .6); border: 1px solid rgba(244, 251, 246, .35);
+        border-radius: 999px; padding: 8px 14px; text-decoration: none; cursor: pointer; backdrop-filter: blur(6px); }
+      #topbar kbd { font: 600 11px system-ui; opacity: .7; margin-left: 4px; }
+      html.touch-ui #topbar kbd { display: none; }
+      html.touch-ui .hint { top: max(64px, calc(env(safe-area-inset-top) + 56px)); }
+      #prompt { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); margin: 0; padding: 10px 18px; border-radius: 999px;
+        background: rgba(253, 248, 238, .95); color: #17394a; font-weight: 700; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); pointer-events: none !important;
+        animation: pop .25s cubic-bezier(.3, 1.6, .5, 1); }
+      #prompt kbd { display: inline-block; min-width: 24px; padding: 2px 6px; margin-right: 6px; border-radius: 6px; background: #17394a; color: #fff; font: 700 12px system-ui; text-align: center; }
+      #prompt .touch, html.touch-ui #prompt .desk { display: none; }
+      html.touch-ui #prompt .touch { display: inline; }
+      html.near-marker #btn-action { background: rgba(242, 161, 58, .9); animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pop { from { transform: translateX(-50%) scale(.6); opacity: 0; } }
+
+      /* Content panel: side sheet on desktop, bottom sheet on phones */
+      #panel { position: absolute; top: 16px; right: 16px; bottom: 16px; width: min(420px, calc(100vw - 32px)); overflow: auto; overscroll-behavior: contain;
+        background: #fdf8ee; color: #17394a; border-radius: 20px; padding: 28px 26px; box-shadow: 0 20px 60px rgba(0, 0, 0, .3);
+        transform: translateX(110%); transition: transform .35s cubic-bezier(.2, .9, .3, 1); user-select: text; -webkit-user-select: text; }
+      #panel.show { transform: none; }
+      #panel .close, #map .close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0;
+        background: #17394a; color: #fff; font-size: 16px; cursor: pointer; }
+      #panel h2 { margin: 4px 40px 6px 0; font-size: 26px; line-height: 1.15; }
+      #panel h3 { margin: 22px 0 8px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #3d7a8c; }
+      #panel p, #panel li { font-size: 15px; line-height: 1.55; }
+      #panel ul { padding-left: 18px; }
+      .kicker { margin: 0; font: 700 12px system-ui; letter-spacing: .1em; text-transform: uppercase; color: #d8432f; }
+      .lead { font-size: 16px !important; color: #2a5566; }
+      .muted { color: #6b8590; font-size: 13px !important; }
+      #panel ul.chips { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+      #panel ul.chips li { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: #e8f3f1; color: #1b6f8c; }
+      .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+      .btn { display: inline-block; padding: 10px 16px; border-radius: 12px; border: 1.5px solid #17394a; color: #17394a; font-weight: 700; font-size: 14px; text-decoration: none; }
+      .btn.primary { background: #17394a; color: #fff; }
+      .link { color: #1b6f8c; font-weight: 600; }
+      .stats { display: flex; gap: 18px; flex-wrap: wrap; }
+      .stats b { display: block; font-size: 28px; color: #17394a; }
+      @media (max-width: 640px) {
+        #panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 72dvh; padding: 24px 20px; transform: translateY(110%); }
+        #panel.show { transform: none; }
+      }
+
+      /* Map / fast travel */
+      #map { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(10, 40, 55, .55); backdrop-filter: blur(3px); }
+      #map[hidden], #panel[hidden], #prompt[hidden] { display: none; }
+      .map-card { position: relative; background: #fdf8ee; color: #17394a; border-radius: 22px; padding: 20px; width: min(460px, 94vw); }
+      .map-head h2 { margin: 2px 0 14px; font-size: 20px; }
+      .map-sea { position: relative; width: 100%; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(circle, #43c2c4, #1b6f8c 70%); }
+      .map-zone { position: absolute; transform: translate(-50%, -50%); padding: 6px 10px; border-radius: 999px; border: 2px solid #fff;
+        background: #f1d49b; color: #17394a; font: 700 12px system-ui; cursor: pointer; white-space: nowrap; }
+      .map-zone:hover, .map-zone:focus-visible { background: #f2a13a; outline: none; }
+      .map-you { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #d8432f; border: 2px solid #fff; }
+      .map-card .muted { margin: 12px 0 0; text-align: center; }
+
       #fps { position: absolute; left: 10px; top: 10px; font: 12px ui-monospace, monospace; background: rgba(0,0,0,.4); padding: 3px 6px; border-radius: 4px; }
       @media (prefers-reduced-motion: reduce) {
         html.sailing canvas#scene { transition: none; }

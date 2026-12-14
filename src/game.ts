@@ -31,7 +31,23 @@ import {
   WebGLRenderer,
 } from 'three';
 import { Input } from './input';
+import {
+  approachPoint,
+  buildMarkers,
+  content,
+  MARKER_RADIUS,
+  markerFromHash,
+  nearestMarker,
+  SPAWN,
+  WORLD_RADIUS,
+  zoneEntry,
+  ZONES,
+  type Marker,
+  type Section,
+  type ZoneId,
+} from './layout';
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, stepBoat, type CircleCollider } from './sim';
+import { UI } from './ui';
 
 // ---------------------------------------------------------------- palette & layout (graybox)
 
@@ -50,19 +66,14 @@ const PALETTE = {
   sail: '#f2a13a',
 };
 
-export const WORLD_RADIUS = 160;
-const SPAWN = { x: 0, z: 10, heading: 0 };
-
-/** Placeholder zones from the PRD map (§3.2); real content arrives in M1. */
-const ISLANDS = [
-  { id: 'profile', label: 'About', x: 0, z: -50, r: 11 },
-  { id: 'projects', label: 'Project Isles', x: 68, z: -28, r: 13 },
-  { id: 'skills', label: 'Skill Cargo', x: -68, z: -28, r: 10 },
-  { id: 'achievements', label: 'Achievements', x: 0, z: -112, r: 10 },
-  { id: 'career', label: 'Career Harbor', x: 0, z: 62, r: 11 },
-  { id: 'contact', label: 'Contact', x: 72, z: 60, r: 9 },
-  { id: 'games', label: 'Mini-games', x: -72, z: 60, r: 11 },
-] as const;
+const SECTION_COLOR: Record<Section, string> = {
+  profile: '#f2a13a',
+  experience: '#d8432f',
+  projects: '#f6d743',
+  skills: '#5bb85d',
+  achievements: '#b678e0',
+  contact: '#ffffff',
+};
 
 /** Deterministic PRNG so the graybox world looks the same on every visit. */
 function rng(seed: number) {
@@ -74,7 +85,7 @@ function rng(seed: number) {
   };
 }
 
-function scatterRocks(count: number): CircleCollider[] {
+function scatterRocks(count: number, avoid: readonly { x: number; z: number }[]): CircleCollider[] {
   const rand = rng(17);
   const rocks: CircleCollider[] = [];
   let guard = 0;
@@ -86,7 +97,8 @@ function scatterRocks(count: number): CircleCollider[] {
     const z = Math.sin(a) * d;
     const clear =
       Math.hypot(x - SPAWN.x, z - SPAWN.z) > 18 &&
-      ISLANDS.every((i) => Math.hypot(x - i.x, z - i.z) > i.r + r + 9) &&
+      ZONES.every((i) => Math.hypot(x - i.x, z - i.z) > i.r + r + 9) &&
+      avoid.every((m) => Math.hypot(x - m.x, z - m.z) > r + 9) &&
       rocks.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + r + 6);
     if (clear) rocks.push({ x, z, r });
   }
@@ -201,6 +213,29 @@ function createRocks(rocks: readonly CircleCollider[]) {
   return mesh;
 }
 
+/** One buoy per marker: two instanced meshes (body + coloured top), so 2 draw calls for all of them. */
+function createBuoys(markers: readonly Marker[]) {
+  const n = markers.length;
+  const body = new InstancedMesh(new CylinderGeometry(0.55, 0.8, 1.6, 8), lambert('#f4efe6'), n);
+  const top = new InstancedMesh(new ConeGeometry(0.6, 1.1, 8), new MeshLambertMaterial({ flatShading: true }), n);
+  const o = new Object3D();
+  const color = new Color();
+  markers.forEach((m, i) => {
+    const s = m.featured ? 1.25 : 1;
+    o.position.set(m.x, 0.4, m.z);
+    o.scale.setScalar(s);
+    o.updateMatrix();
+    body.setMatrixAt(i, o.matrix);
+    o.position.y = 0.4 + 1.3 * s;
+    o.updateMatrix();
+    top.setMatrixAt(i, o.matrix);
+    top.setColorAt(i, color.set(SECTION_COLOR[m.section]));
+  });
+  const group = new Group();
+  group.add(body, top);
+  return group;
+}
+
 /** Graybox jukung: hull, two outriggers (cadik), crossbars, mast and a triangular sail. */
 function createJukung() {
   const root = new Group();
@@ -245,7 +280,7 @@ function createJukung() {
 function createFloorText(text: string, width: number) {
   const tex = labelTexture(text);
   const mesh = new Mesh(
-    new PlaneGeometry(width, width / 4),
+    new PlaneGeometry(width, width / (tex.image.width / tex.image.height)),
     new MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }),
   );
   mesh.rotation.x = -Math.PI / 2;
@@ -254,24 +289,31 @@ function createFloorText(text: string, width: number) {
 }
 
 function createLabel(text: string, scale = 1) {
-  const s = new Sprite(new SpriteMaterial({ map: labelTexture(text), depthWrite: false }));
-  s.scale.set(16 * scale, 4 * scale, 1);
+  const map = labelTexture(text);
+  const s = new Sprite(new SpriteMaterial({ map, depthWrite: false }));
+  const aspect = map.image.width / map.image.height;
+  s.scale.set(4 * aspect * scale, 4 * scale, 1);
   return s;
 }
 
+const LABEL_FONT = '700 64px system-ui, sans-serif';
+
 function labelTexture(text: string) {
   const c = document.createElement('canvas');
-  c.width = 512;
+  const measure = c.getContext('2d')!;
+  measure.font = LABEL_FONT;
+  // Canvas width follows the text so long titles are not clipped (power of two keeps mipmaps happy).
+  c.width = Math.max(512, 2 ** Math.ceil(Math.log2(measure.measureText(text).width + 48)));
   c.height = 128;
   const ctx = c.getContext('2d')!;
-  ctx.font = '700 64px system-ui, sans-serif';
+  ctx.font = LABEL_FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 12;
   ctx.strokeStyle = 'rgba(16, 60, 78, 0.85)';
-  ctx.strokeText(text, 256, 64);
+  ctx.strokeText(text, c.width / 2, 64);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(text, 256, 64);
+  ctx.fillText(text, c.width / 2, 64);
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   return tex;
@@ -302,15 +344,26 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   onProgress(0.65);
 
   // World
-  const islandColliders: CircleCollider[] = ISLANDS.map((i) => ({ x: i.x, z: i.z, r: i.r }));
-  const rocks = scatterRocks(34);
-  const colliders = [...islandColliders, ...rocks];
+  const markers = buildMarkers(content);
+  const islandColliders: CircleCollider[] = ZONES.map((i) => ({ x: i.x, z: i.z, r: i.r }));
+  const rocks = scatterRocks(34, markers);
+  const buoyColliders = markers.map((m) => ({ x: m.x, z: m.z, r: MARKER_RADIUS * (m.featured ? 1.25 : 1) }));
+  const colliders = [...islandColliders, ...rocks, ...buoyColliders];
   const water = createWater(islandColliders);
   scene.add(water);
-  ISLANDS.forEach((i, n) => {
+  scene.add(createBuoys(markers));
+  // Marker titles float above the buoys; only nearby ones are shown.
+  const markerLabels = markers.map((m) => {
+    const label = createLabel(m.title, m.featured ? 0.5 : 0.4);
+    label.position.set(m.x, m.featured ? 4.6 : 3.8, m.z);
+    label.visible = false;
+    scene.add(label);
+    return label;
+  });
+  ZONES.forEach((i, n) => {
     const island = createIsland(i.r, n + 1);
     island.position.set(i.x, 0, i.z);
-    const label = createLabel(i.label);
+    const label = createLabel(i.label, 0.9);
     label.position.set(0, 9, 0);
     island.add(label);
     scene.add(island);
@@ -326,14 +379,80 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const jukung = createJukung();
   scene.add(jukung.root);
 
-  const input = new Input(hud);
-  input.onReset = () => Object.assign(boat, createBoat(SPAWN.x, SPAWN.z, SPAWN.heading));
-  let hop = 0;
-  input.onAction = () => (hop = hop > 0 ? hop : 1); // placeholder until markers exist (M1)
-
   // Camera rig: fixed world orientation, follows with damping and a small look-ahead.
   const OFFSET = new Vector3(0, 30, 24);
   const target = new Vector3(boat.x, 0, boat.z);
+
+  const input = new Input(hud);
+  let hop = 0;
+  let near: Marker | null = null;
+  let running = false;
+
+  /** Moves the boat instantly (behind a short fade) and snaps the camera. */
+  const teleport = (x: number, z: number, heading: number) => {
+    const html = document.documentElement;
+    html.classList.add('fading');
+    const apply = () => {
+      Object.assign(boat, createBoat(x, z, heading));
+      target.set(x, 0, z);
+      html.classList.remove('fading');
+    };
+    if (running) setTimeout(apply, 220);
+    else apply();
+  };
+  const travelTo = (m: Marker) => {
+    const a = approachPoint(m);
+    teleport(a.x, a.z, a.heading);
+  };
+
+  const ui = new UI(hud, {
+    onClosePanel: () => closePanel(),
+    onTravel: (id: ZoneId) => {
+      const m = zoneEntry(markers, id);
+      if (m) return travelTo(m);
+      const z = ZONES.find((zz) => zz.id === id)!; // zone without markers yet (mini-games)
+      const d = Math.hypot(z.x, z.z) || 1;
+      teleport(z.x - (z.x / d) * (z.r + 8), z.z - (z.z / d) * (z.r + 8), Math.atan2(-z.x / d, -z.z / d));
+    },
+    onMapToggle: (open) => {
+      input.enabled = running && !open && !ui.openKey;
+      if (open) ui.setBoatOnMap(boat.x, boat.z);
+    },
+  });
+
+  // Panel open/close keeps the URL hash in sync (#projects/kawal), so links are shareable and Back closes it.
+  const openPanel = (m: Marker, pushHistory = true) => {
+    ui.openPanel(m);
+    input.enabled = false;
+    if (pushHistory && location.hash !== `#${m.key}`) history.pushState({ panel: m.key }, '', `#${m.key}`);
+  };
+  const closePanel = () => {
+    if (!ui.openKey) return;
+    ui.closePanel();
+    input.enabled = running && !ui.mapOpen;
+    if (history.state?.panel) history.back();
+    else if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  };
+  addEventListener('popstate', () => {
+    const m = markerFromHash(markers, location.hash);
+    if (m) {
+      travelTo(m);
+      openPanel(m, false);
+    } else if (ui.openKey) {
+      ui.closePanel();
+      input.enabled = running && !ui.mapOpen;
+    }
+  });
+
+  input.onReset = () => teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
+  input.onAction = () => {
+    if (near) openPanel(near);
+    else hop = hop > 0 ? hop : 1; // a little jump when there is nothing to open
+  };
+
+  // Deep link: start right in front of the marker; the panel opens once the scene is revealed.
+  const deepLink = markerFromHash(markers, location.hash);
+  if (deepLink) travelTo(deepLink);
   let zoom = 1;
   let introZoom = 0.42; // starts close above the jukung, then eases out (a taste of the M3 reveal)
   let shake = 0;
@@ -361,7 +480,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let frames = 0;
   let fpsTime = 0;
 
-  let running = false;
   let time = 0;
   let acc = 0;
   let last = 0;
@@ -397,8 +515,12 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     // Camera
     const v = boatVelocity(boat);
     const k = 1 - Math.exp(-5 * dt);
-    target.x += (boat.x + v.x * 0.45 - target.x) * k;
-    target.z += (boat.z + v.z * 0.45 - target.z) * k;
+    // With a panel open, shift the view so the boat stays visible beside the side sheet / above the bottom sheet.
+    const sheet = innerWidth <= 640;
+    const shiftX = ui.openKey && !sheet ? 9 * zoom : 0;
+    const shiftZ = ui.openKey && sheet ? 15 * zoom : 0;
+    target.x += (boat.x + v.x * 0.45 + shiftX - target.x) * k;
+    target.z += (boat.z + v.z * 0.45 + shiftZ - target.z) * k;
     if (running) introZoom += (1 - introZoom) * (1 - Math.exp(-1.6 * dt));
     shake = Math.max(0, shake - dt * 2.5);
     camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
@@ -407,6 +529,14 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     camera.lookAt(target);
 
     (water.material as ShaderMaterial).uniforms.uTime.value = time;
+
+    // Markers: prompt for the nearest one, titles for the ones around the boat.
+    near = running && !ui.openKey ? nearestMarker(markers, boat.x, boat.z) : null;
+    ui.setPrompt(near);
+    ui.setBoatOnMap(boat.x, boat.z);
+    for (let i = 0; i < markers.length; i++) {
+      markerLabels[i].visible = Math.hypot(markers[i].x - boat.x, markers[i].z - boat.z) < 26;
+    }
   };
 
   const frame = (now: number) => {
@@ -447,8 +577,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       if (running) return;
       running = true;
       input.enabled = true;
+      ui.enabled = true;
       last = performance.now();
       raf = requestAnimationFrame(frame);
+      if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);
     },
   };
 }
