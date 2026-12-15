@@ -394,7 +394,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const toastEl = hud.appendChild(Object.assign(document.createElement('p'), { id: 'toast', hidden: true }));
   toastEl.setAttribute('role', 'status');
   let toastTimer = 0;
+  /** Promo capture can mute toasts (e.g. the storm warning mid-race). */
+  let promoToasts = true;
   const toast = (html: string, seconds = 2.6) => {
+    if (!promoToasts) return;
     toastEl.innerHTML = html;
     toastEl.hidden = false;
     toastEl.classList.remove('show');
@@ -413,6 +416,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const promo = new URLSearchParams(location.search).has('promo');
   let promoCtl: ((b: typeof boat, t: number) => { throttle: number; steer: number; boost: boolean }) | null = null;
   let promoRaces = true;
+  let promoLabels = true;
   let promoCam: ((cam: PerspectiveCamera, b: typeof boat, t: number) => void) | null = null;
 
   /** Moves the boat instantly (behind a short fade) and snaps the camera. */
@@ -1070,6 +1074,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     for (let i = 0; i < markers.length; i++) {
       markerLabels[i].visible = revealed(markers[i].x, markers[i].z) && Math.hypot(markers[i].x - boat.x, markers[i].z - boat.z) < 26;
     }
+    // Promo capture can hide every floating name (islands, buoys, race signs) so the footage reads clean.
+    if (promo && !promoLabels) {
+      for (const l of [...markerLabels, ...zoneLabels, ...startSigns.map((s) => s.sign), raceBoardLabel]) l.visible = false;
+    }
   };
 
   const frame = (now: number) => {
@@ -1118,6 +1126,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
         setControls(f: typeof promoCtl) { promoCtl = f; },
         setCamera(f: typeof promoCam) { promoCam = f; },
         setRaces(on: boolean) { promoRaces = on; },
+        setLabels(on: boolean) { promoLabels = on; },
+        setToasts(on: boolean) { promoToasts = on; if (!on) toastEl.hidden = true; },
         teleport(x: number, z: number, heading: number) {
           Object.assign(boat, createBoat(x, z, heading));
           target.set(x, 0, z);

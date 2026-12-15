@@ -174,7 +174,9 @@
         #nameplate b { font-size: 15px; }
         #nameplate .avatar { width: 44px; height: 44px; }
         .icon-btn { width: 40px; height: 40px; border-radius: 12px; }
-        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 164px); }
+        /* 2×2 under the minimap, so the row never reaches the mission card on the left */
+        #topbar { display: grid; grid-template-columns: repeat(2, 40px); gap: 8px; }
+        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 218px); }
         html #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); }
       }
       html.touch-ui .hint { top: calc(max(14px, env(safe-area-inset-top)) + 150px); }
