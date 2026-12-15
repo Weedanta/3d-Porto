@@ -32,8 +32,8 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Soundtrack } from './audio';
-import { drawFlag, flagIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
-import { createArrow, createDolphins, createKraken, createRaceBoard, createRaceCourse } from './fun';
+import { drawFlag, flagIcon, stormIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
+import { createArrow, createDolphins, createKraken, createRaceBoard, createRaceCourse, createStormWall, STORM_START } from './fun';
 import { detectTouchUI, Input } from './input';
 import {
   approachPoint,
@@ -244,7 +244,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const scene = new Scene();
   scene.background = new Color(FOG.color);
   scene.fog = new Fog(FOG.color, FOG.near, FOG.far);
-  scene.add(new HemisphereLight('#fff3dc', '#3d8a86', 1.45));
+  const hemi = new HemisphereLight('#fff3dc', '#3d8a86', 1.45);
+  scene.add(hemi);
   const sun = new DirectionalLight('#ffe8c2', 2.1);
   sun.castShadow = true;
   const sm = touch ? 1024 : 2048;
@@ -275,6 +276,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   monument.group.position.set(SPAWN.x, 0, SPAWN.z - 17);
   const monumentColliders = monument.colliders.map((c) => ({ ...c, x: c.x + SPAWN.x, z: c.z + SPAWN.z - 17 }));
   const kraken = createKraken();
+  const storm = createStormWall();
+  scene.add(storm.group);
   scene.add(kraken.group);
   const raceBoard = createRaceBoard();
   scene.add(raceBoard.group);
@@ -395,6 +398,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   const ui = new UI(hud, {
     total: markers.length,
+    map: { rocks, markers, kraken: KRAKEN, monument: { x: SPAWN.x, z: SPAWN.z - 17 }, raceOffice: RACE_BOARD },
     onOpenProfile: () => {
       const m = markers.find((k) => k.key === 'profile');
       if (m && ui.openKey !== m.key) openPanel(m);
@@ -478,6 +482,18 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   /** 0 = afloat; counts up while the boat sinks past the edge of the map. */
   let sinking = 0;
+  /** Storm darkness near the edge (0 calm .. 1 at the edge), lightning timer and the one-time warning. */
+  let stormMix = 0;
+  let stormHeard = 0;
+  let flash = 0;
+  let flashWas = false;
+  let stormWarned = false;
+  const FOG_COLOR = new Color(FOG.color);
+  const STORM_COLOR = new Color('#46505b');
+  const stormFog = new Color();
+  const stormEl = document.createElement('div');
+  stormEl.id = 'storm';
+  hud.prepend(stormEl);
   input.onReset = () => {
     sinking = 0;
     teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
@@ -521,7 +537,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   resize();
 
   const debug = new URLSearchParams(location.search).has('debug');
-  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins }); // lets testers move the boat from the console
+  // Lets testers move the boat and art-direct shots (the share poster) from the console.
+  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins, __renderer: renderer, __scene: scene, __camera: camera });
   const fpsEl = debug ? hud.appendChild(Object.assign(document.createElement('div'), { id: 'fps' })) : null;
   let frames = 0;
   let fpsTime = 0;
@@ -742,6 +759,45 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     const openWater = Math.min(...ZONES.map((z) => Math.hypot(boat.x - z.x, boat.z - z.z) - z.r)) > 22 && kd > 45 && !racing;
     dolphins.update(dt, time, boat, sea, openWater && running && !sinking);
 
+    // Storm at the edge of the map: the sky darkens and lightning flashes as a warning before the sea takes the ship.
+    const fromCentre = Math.hypot(boat.x, boat.z);
+    const stormT = MathUtils.smoothstep(fromCentre, STORM_START, WORLD_RADIUS);
+    // The storm is heard before it is seen: wind and a low rumble build up as you sail towards the rim.
+    const stormSound = MathUtils.smoothstep(fromCentre, STORM_START - 40, WORLD_RADIUS);
+    if (Math.abs(stormSound - stormHeard) > 0.01) {
+      stormHeard = stormSound;
+      sound.setStorm(stormSound);
+    }
+    if (running && stormSound > 0.1 && Math.random() < dt * 0.1 * stormSound) sound.thunder(stormSound * 0.55, 0); // far off, unseen
+    if (stormT > 0.3 && Math.random() < dt * 0.35 * stormT) {
+      flash = 0.18;
+      sound.thunder(0.6 + stormT * 0.4, 0.15 + Math.random() * 0.7); // the light first, then the sound
+    }
+    flash = Math.max(0, flash - dt);
+    storm.update(time, boat.x, boat.z, stormT, flash > 0 ? 0.6 + flash * 2 : 0, scene.fog as Fog, camera);
+    if (Math.abs(stormT - stormMix) > 0.002 || flash > 0 || flashWas) {
+      stormMix = stormT;
+      flashWas = flash > 0;
+      stormFog.copy(FOG_COLOR).lerp(STORM_COLOR, stormT * 0.85);
+      (scene.background as Color).copy(stormFog);
+      scene.fog!.color.copy(stormFog);
+      water.uniforms.uFog.value.copy(stormFog);
+      const near = FOG.near - stormT * 50;
+      const far = FOG.far - stormT * 90;
+      Object.assign(scene.fog!, { near, far });
+      water.uniforms.uFogNear.value = near;
+      water.uniforms.uFogFar.value = far;
+      hemi.intensity = 1.45 * (1 - 0.5 * stormT) + (flash > 0 ? 2.2 : 0);
+      sun.intensity = 2.1 * (1 - 0.6 * stormT);
+      stormEl.style.opacity = String(stormT);
+    }
+    if (running && !sinking && stormT > 0.05 && !stormWarned) {
+      stormWarned = true;
+      toast(`${stormIcon} <b>Storm ahead!</b> Turn back, or the sea will take your ship.`, 3.4);
+      if (input.isTouchUI()) navigator.vibrate?.([30, 60, 30]);
+    }
+    if (stormT === 0) stormWarned = false;
+
     // Boat: ride the wave (height, pitch and roll from the surface slope), bow up under throttle, lean into turns, hop.
     const w = sea(boat.x, boat.z);
     const slopeF = w.sx * fx + w.sz * fz;
@@ -759,6 +815,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     ship.body.rotation.x = pitch + Math.atan(slopeF) * 0.9 - sinking * 0.35;
     ship.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9;
     ship.sail.rotation.y = 0.22 + Math.sin(time * 0.9) * 0.04 + MathUtils.clamp(boat.angVel * 0.15, -0.2, 0.2);
+    ship.waveFlag(time);
     boatShadow.position.set(boat.x, w.h + 0.16, boat.z);
     boatShadow.rotation.y = boat.heading;
     boatShadow.visible = (hop === 0 || hopY < 0.6) && !sinking;
@@ -810,6 +867,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     camera.position.x += (Math.random() - 0.5) * shake * 0.8;
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
     camera.lookAt(target);
+    if (debug) (window as unknown as { __camHook?: (cam: typeof camera, t: number) => void }).__camHook?.(camera, time);
 
     // Sun and its shadow frustum follow the view (snapped to whole metres to avoid shimmering).
     const sx = Math.round(target.x);

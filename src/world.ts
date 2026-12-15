@@ -1257,9 +1257,9 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
 
 // ---------------------------------------------------------------- the ship
 
-/** Cream canvas with a gold sun-compass and "BW" — the emblem on the sails and the flag. */
+/** Cream sail cloth with the owner's logo (the Wedanta Company roundel, /icon-512.png) painted in the middle. */
 function emblem(w: number, h: number, bg: string) {
-  return paint(w, h, (ctx) => {
+  const cloth = (ctx: CanvasRenderingContext2D) => {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
     // faint cloth seams
@@ -1271,28 +1271,23 @@ function emblem(w: number, h: number, bg: string) {
       ctx.lineTo(x, h);
       ctx.stroke();
     }
-    const cx = w / 2;
-    const cy = h / 2;
-    const r = Math.min(w, h) * 0.3;
+  };
+  const tex = paint(w, h, cloth);
+  const img = new Image();
+  img.onload = () => {
+    const canvas = (tex as CanvasTexture).image as HTMLCanvasElement;
+    const ctx = canvas.getContext('2d')!;
+    const r = Math.min(w, h) * 0.36;
+    // A painted ring behind the roundel so it reads as an emblem on cloth, not a sticker.
     ctx.fillStyle = '#f2a13a';
     ctx.beginPath();
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 - Math.PI / 2;
-      const rr = i % 4 === 0 ? r : i % 2 === 0 ? r * 0.62 : r * 0.42;
-      ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
-    }
-    ctx.closePath();
+    ctx.arc(w / 2, h / 2, r + 5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#d8432f';
-    ctx.beginPath();
-    ctx.arc(cx, cy, r * 0.36, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#fff8ea';
-    ctx.font = `800 ${Math.round(r * 0.34)}px system-ui, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('BW', cx, cy + 1);
-  });
+    ctx.drawImage(img, w / 2 - r, h / 2 - r, r * 2, r * 2);
+    tex.needsUpdate = true;
+  };
+  img.src = '/icon-512.png';
+  return tex;
 }
 
 /** A square sail, bellied forward (towards -z) by the wind. */
@@ -1446,11 +1441,29 @@ export function createShip() {
     [deckY + 3.95, 2.4],
   ] as const)
     sails.add(beam(new Vector3(-w / 2, y, 0), new Vector3(w / 2, y, 0), 0.045, dark));
-  // Indonesian flag (Sang Saka Merah Putih): red over white, 3:2, with a little cloth ripple baked in.
-  const flagGeo = new PlaneGeometry(0.96, 0.64, 10, 1).translate(0.48, 0, 0);
+  // Indonesian flag (Sang Saka Merah Putih): red over white, 3:2, flying from a staff on top of the mast.
+  // The staff carries a gold finial; the cloth is lashed to it along its whole hoist and waves in the wind.
+  const staffBase = deckY + 4.95;
+  const staffTop = deckY + 6.05;
+  sails.add(beam(new Vector3(0, staffBase, 0), new Vector3(0, staffTop, 0), 0.03, dark, 6));
+  const finial = new Mesh(new SphereGeometry(0.075, 10, 8), lambert('#e7b43c'));
+  finial.position.y = staffTop + 0.05;
+  sails.add(finial);
+  const flagGeo = new PlaneGeometry(0.96, 0.64, 16, 4).translate(0.48 + 0.03, 0, 0);
   const fpos = flagGeo.attributes.position;
-  for (let i = 0; i < fpos.count; i++) fpos.setZ(i, Math.sin(fpos.getX(i) * 6.5) * 0.06 * fpos.getX(i));
-  flagGeo.computeVertexNormals();
+  const fx0 = Float32Array.from({ length: fpos.count }, (_, i) => fpos.getX(i) - 0.03);
+  const fy0 = Float32Array.from({ length: fpos.count }, (_, i) => fpos.getY(i));
+  /** Cloth in the wind: a travelling wave that grows towards the fly end, the fly end drooping a little. */
+  const waveFlag = (time: number) => {
+    for (let i = 0; i < fpos.count; i++) {
+      const u = fx0[i] / 0.96; // 0 at the staff .. 1 at the fly
+      const w = Math.sin(u * 7 - time * 7.5 + fy0[i] * 1.5) * 0.09 * u + Math.sin(u * 3 - time * 3.1) * 0.04 * u;
+      fpos.setXYZ(i, 0.03 + fx0[i] * (1 - 0.06 * u * u), fy0[i] - 0.05 * u * u + Math.sin(u * 5 - time * 6) * 0.02 * u, w);
+    }
+    fpos.needsUpdate = true;
+    flagGeo.computeVertexNormals();
+  };
+  waveFlag(0);
   const flagCanvas = document.createElement('canvas');
   flagCanvas.width = 96;
   flagCanvas.height = 64;
@@ -1462,14 +1475,14 @@ export function createShip() {
   const flagTex = new CanvasTexture(flagCanvas);
   flagTex.colorSpace = SRGBColorSpace;
   const flag = new Mesh(flagGeo, new MeshLambertMaterial({ map: flagTex, side: DoubleSide }));
-  flag.position.set(0.04, deckY + 5.05, 0);
+  flag.position.set(0, staffTop - 0.34, 0);
   sails.add(flag);
   sails.position.z = mastZ;
   body.add(sails);
 
   texturize(root, 1.6, 0.26, 3);
   shadows(root);
-  return { root, body, sail: sails };
+  return { root, body, sail: sails, waveFlag };
 }
 
 export function createBlobShadow() {
@@ -1643,10 +1656,17 @@ export function createMonument(name: string, role: string) {
     p.textBaseline = 'middle';
     p.fillText(role.toUpperCase(), 512, 68);
   });
+  // Stands clear of the slab (it used to cut into the stone) and well above the waves, on two posts behind it.
   const plaque = new Mesh(new BoxGeometry(11, 1.35, 0.14), [wood(), wood(), wood(), wood(), new MeshLambertMaterial({ map: plaqueTex }), wood()]);
-  plaque.position.set(0, plinthTop - 0.55, 1.75);
-  plaque.rotation.x = -0.35;
+  plaque.position.set(0, plinthTop - 0.1, 2.05);
+  plaque.rotation.x = -0.3;
   group.add(plaque);
+  for (const s of [-1, 1]) {
+    const post = new Mesh(new BoxGeometry(0.26, 2.2, 0.22), wood());
+    post.position.set(s * 4.6, plinthTop - 0.68, 2.02);
+    post.rotation.x = -0.3;
+    group.add(post);
+  }
 
   texturize(group, 1.1, 0.24, 13);
   shadows(group);

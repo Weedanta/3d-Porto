@@ -30,6 +30,7 @@ export class Soundtrack {
   private verb!: ConvolverNode;
   private noise!: AudioBuffer;
   private rush!: GainNode;
+  private storm!: GainNode;
   private next = 0;
   private step = 0;
   private melody = 2;
@@ -89,6 +90,7 @@ export class Soundtrack {
 
     this.ocean();
     this.vinyl();
+    this.stormBed();
 
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
@@ -122,6 +124,41 @@ export class Soundtrack {
   /** 0..1, the boat's speed: water rushing past the hull. */
   setSpeed(v: number) {
     if (this.ctx) this.rush.gain.setTargetAtTime(Math.min(1, v) * 0.06, this.ctx.currentTime, 0.25);
+  }
+
+  /** 0..1, how close the ship is to the storm at the rim: wind and a low rumble swell, the music steps back. */
+  setStorm(k: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.storm.gain.setTargetAtTime(k * k, ctx.currentTime, 0.8);
+    this.music.gain.setTargetAtTime(0.55 * (1 - 0.5 * k), ctx.currentTime, 1.2);
+  }
+
+  /** A thunderclap: a dry crack, then a low roll that tumbles on for a few seconds. */
+  thunder(strength: number, delay: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const k = Math.min(1, strength);
+    const t = ctx.currentTime + delay;
+    if (k > 0.5) {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 900;
+      bp.Q.value = 0.7;
+      this.noiseLoop(t, 0.5).connect(bp).connect(this.envelope(t, 0.35 * (k - 0.4), 0.004, 0.09)).connect(this.fx);
+    }
+    const bursts = 4 + Math.floor(Math.random() * 3);
+    let at = t + 0.03;
+    for (let i = 0; i < bursts; i++) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 180 + Math.random() * 140 - i * 15;
+      const g = this.envelope(at, 2.2 * k * (1 - i / (bursts + 1)), 0.06 + Math.random() * 0.1, 0.35 + Math.random() * 0.45);
+      this.noiseLoop(at, 3).connect(lp).connect(g);
+      g.connect(this.fx);
+      g.connect(this.verb);
+      at += 0.25 + Math.random() * 0.45;
+    }
   }
 
   bump(strength: number) {
@@ -196,6 +233,16 @@ export class Soundtrack {
     return src;
   }
 
+  /** Looping noise from a random point, for hits longer than the noise buffer. */
+  private noiseLoop(t: number, dur: number) {
+    const src = this.ctx!.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    src.start(t, Math.random() * 1.9);
+    src.stop(t + dur);
+    return src;
+  }
+
   /** Gain node with an attack-then-exponential-decay envelope. */
   private envelope(t: number, peak: number, attack: number, decay: number) {
     const g = this.ctx!.createGain();
@@ -234,6 +281,50 @@ export class Soundtrack {
     lfo2.connect(depth2).connect(wash.gain);
     lfo2.start(ctx.currentTime + 1.6);
     this.loop(this.noise, 1.07).connect(bp).connect(wash).connect(this.master);
+  }
+
+  /** Storm bed, silent until setStorm: a deep rolling rumble and a wind that howls up and down. */
+  private stormBed() {
+    const ctx = this.ctx!;
+    this.storm = ctx.createGain();
+    this.storm.gain.value = 0;
+    this.storm.connect(this.master);
+    // Rumble: low noise, twice filtered, swelling every ~14 s.
+    const lp1 = ctx.createBiquadFilter();
+    lp1.type = 'lowpass';
+    lp1.frequency.value = 170;
+    const lp2 = ctx.createBiquadFilter();
+    lp2.type = 'lowpass';
+    lp2.frequency.value = 220;
+    const rumble = ctx.createGain();
+    rumble.gain.value = 1.1;
+    const swell = ctx.createOscillator();
+    swell.frequency.value = 0.07;
+    const swellDepth = ctx.createGain();
+    swellDepth.gain.value = 0.55;
+    swell.connect(swellDepth).connect(rumble.gain);
+    swell.start();
+    this.loop(this.noise, 0.6).connect(lp1).connect(lp2).connect(rumble).connect(this.storm);
+    // Wind: a narrow band of noise whose pitch and loudness wander.
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 480;
+    bp.Q.value = 2.6;
+    const howl = ctx.createOscillator();
+    howl.frequency.value = 0.13;
+    const howlDepth = ctx.createGain();
+    howlDepth.gain.value = 200;
+    howl.connect(howlDepth).connect(bp.frequency);
+    howl.start();
+    const wind = ctx.createGain();
+    wind.gain.value = 0.32;
+    const gust = ctx.createOscillator();
+    gust.frequency.value = 0.21;
+    const gustDepth = ctx.createGain();
+    gustDepth.gain.value = 0.18;
+    gust.connect(gustDepth).connect(wind.gain);
+    gust.start();
+    this.loop(this.noise, 1).connect(bp).connect(wind).connect(this.storm);
   }
 
   private vinyl() {

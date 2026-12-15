@@ -38,6 +38,11 @@ export const rightIcon = svg(`<path d="M4.5 12h14M13 6.5l5.5 5.5-5.5 5.5" fill="
 export const downIcon = svg(`<path d="M12 4v13M6.5 11.5 12 17l5.5-5.5M5 20.5h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`);
 
 /** Big wave (sank past the edge of the map). */
+export const stormIcon = svg(
+  `<path d="M7 15a5 5 0 0 1-.6-10A6.5 6.5 0 0 1 18.6 7 4 4 0 0 1 18 15z" fill="#5d6873" ${OUT}/>
+   <path d="M12 13l-2.5 5h3l-1.5 4 4.5-6h-3l1.5-3z" fill="#ffd23f" ${OUT}/>`,
+);
+
 export const waveIcon = svg(
   `<path d="M2 17c2.5 0 2.5-2 5-2s2.5 2 5 2 2.5-2 5-2 2.5 2 5 2v4H2z" fill="#3cc6bf" ${OUT}/>
    <path d="M3 13c0-5 4-9 9-9 3 0 5 1.6 5 4 0 1.8-1.4 3-3 3-1.3 0-2.2-.8-2.2-2" fill="none" stroke="#1f8f8c" stroke-width="2.2" stroke-linecap="round"/>`,

@@ -2,7 +2,9 @@
  * DOM overlays: content panel, map / fast travel and the "press E" prompt.
  * Real HTML so the content is selectable, readable by screen readers and its links work.
  */
+import { chartSvg, compassSvg, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
 import { anchorIcon, closeIcon, downIcon, extIcon, flagIcon } from './icons';
+import { skillInventory } from './skills';
 import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type RaceId, type ZoneId } from './layout';
 
 /** SVG path of every island outline, in a -WORLD_RADIUS..WORLD_RADIUS viewBox (the map matches the world). */
@@ -15,10 +17,20 @@ const islandPaths = () =>
     return `<path class="map-beach" d="M${pts.join('L')}Z"/>`;
   }).join('');
 
+const chestIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1H3z" fill="#e0553a"/><path d="M3 11h18v8H3z" fill="#b8482f"/><path d="M3 11h18v2H3z" fill="#ffd23f"/><rect x="10" y="10" width="4" height="5" rx="1" fill="#ffd23f" stroke="#17394a" stroke-width="1.2"/><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v9H3z" fill="none" stroke="#17394a" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+const compassMini = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><circle r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M0-8L2.6 0L0 8L-2.6 0Z" fill="currentColor"/><path d="M0-8L2.6 0H-2.6Z" fill="#d8432f"/></svg>`;
+const isleIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="17" rx="9" ry="3.5" fill="#f1dba6" stroke="#17394a" stroke-width="1.5"/><path d="M12 16V8" stroke="#8a5a2b" stroke-width="2" stroke-linecap="round"/><path d="M12 8c-2-2.5-5-2.5-7-1 2.5 0 4.5.5 7 1zm0 0c2-2.5 5-2.5 7-1-2.5 0-4.5.5-7 1zm0 0c-1-3-.5-5 1.5-6.5C12 4 12 6 12 8z" fill="#3e9a4e" stroke="#17394a" stroke-width="1" stroke-linejoin="round"/></svg>`;
+const poiIcon: Record<PoiId, string> = {
+  kraken: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20c0-6 2-14 7-14s7 8 7 14" fill="#7a4fb0" stroke="#17394a" stroke-width="1.5"/><path d="M5 20c-2 0-3-2-2-3m16 3c2 0 3-2 2-3M9 20v2m6-2v2" fill="none" stroke="#17394a" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.5" cy="12" r="1.6" fill="#ffd23f"/><circle cx="14.5" cy="12" r="1.6" fill="#ffd23f"/></svg>`,
+  monument: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="12" width="18" height="7" rx="1.5" fill="#9aa39a" stroke="#17394a" stroke-width="1.5"/><path d="M6 12V7h3v5m3 0V5h3v7m3 0V8h-2" fill="none" stroke="#d8432f" stroke-width="2" stroke-linejoin="round"/></svg>`,
+  office: flagIcon,
+  edge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14q3-3 6 0t6 0 6 0 4 0M2 19q3-3 6 0t6 0 6 0 4 0" fill="none" stroke="#17394a" stroke-width="2" stroke-linecap="round"/><path d="M12 3v7m0 0l-3-3m3 3l3-3" fill="none" stroke="#d8432f" stroke-width="2" stroke-linecap="round"/></svg>`,
+};
+
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const fmt = (d: string) => (d.length === 4 ? d : `${MONTHS[+d.slice(5, 7) - 1]} ${d.slice(0, 4)}`);
-const range = (s: string, e?: string) => `${fmt(s)} – ${e ? fmt(e) : 'Present'}`;
+const range = (s: string, e?: string) => (e ? `${fmt(s)} to ${fmt(e)}` : `Since ${fmt(s)}`);
 const chips = (items: string[]) => (items.length ? `<ul class="chips">${items.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '');
 const ext = (url: string, label: string, cls = 'btn') => `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener">${esc(label)} ${extIcon}</a>`;
 
@@ -27,37 +39,38 @@ function render(m: Marker): string {
   switch (m.section) {
     case 'profile':
       return `<img class="portrait" src="/img/profile.webp" alt="${esc(c.profile.name)}" width="288" height="288" decoding="async" />
-        <p class="kicker">About · ${esc(c.profile.location)}</p>
         <h2 id="panel-title">${esc(c.profile.headline)}</h2>
-        <p class="lead">${esc(c.profile.role)}</p>
+        <p class="lead">${esc(c.profile.role)}, based in ${esc(c.profile.location)}</p>
         ${c.profile.bio.map((p) => `<p>${esc(p)}</p>`).join('')}
         <h3>Education</h3>
         ${c.education.map((e) => `<p><b>${esc(e.school)}</b><br>${esc(e.program)} · ${range(e.start, e.end)}${e.gpa ? ` · GPA ${esc(e.gpa)}` : ''}</p>`).join('')}
         ${c.profile.easterEggs.map((t) => `<p class="muted">${esc(t)}</p>`).join('')}`;
     case 'experience': {
       const j = c.experience.find((x) => x.id === m.id)!;
-      return `<p class="kicker">Career · ${range(j.start, j.end)}</p>
-        <h2 id="panel-title">${esc(j.role)}</h2>
-        <p class="lead">${esc(j.org)} · ${esc(j.location)}</p>
+      return `<h2 id="panel-title">${esc(j.role)}</h2>
+        <p class="lead">${esc(j.org)}, ${esc(j.location)}</p>
+        <p class="muted">${range(j.start, j.end)}</p>
+        ${j.description ? `<p>${esc(j.description)}</p>` : ''}
         <ul>${j.bullets.map((b) => `<li>${esc(b)}</li>`).join('')}</ul>${chips(j.tech)}`;
     }
     case 'projects': {
       const p = c.projects.find((x) => x.id === m.id)!;
-      return `<p class="kicker">Project${p.featured ? ' · Featured' : ''}</p>
-        <h2 id="panel-title">${esc(p.title)}</h2>
-        <p class="lead">${esc(p.summary)}</p>${chips(p.tech)}
+      return `<h2 id="panel-title">${esc(p.title)}</h2>
+        <p class="lead">${esc(p.summary)}</p>
+        ${p.description && p.description !== p.summary ? `<p>${esc(p.description)}</p>` : ''}
+        ${p.highlights?.length ? `<ul>${p.highlights.map((h) => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}${chips(p.tech)}
         <div class="actions">${p.links.map((l) => ext(l.url, l.label)).join('')}</div>`;
     }
     case 'skills':
-      return `<p class="kicker">Skill Cargo</p><h2 id="panel-title">Skills</h2>
-        ${c.skills.map((g) => `<h3>${{ tools: 'Tools & languages', hard: 'Hard skills', soft: 'Soft skills', language: 'Spoken languages' }[g.group]}</h3>${chips(g.items)}`).join('')}`;
+      return `<h2 id="panel-title">Skills</h2>
+        ${skillInventory(c.skills)}`;
     case 'achievements':
-      return `<p class="kicker">Treasure</p><h2 id="panel-title">Achievements</h2>
+      return `<h2 id="panel-title">Achievements</h2>
         <ul>${c.achievements.map((a) => `<li><b>${esc(a.title)}</b><br><span class="muted">${esc(a.issuer)}${a.year ? ` · ${a.year}` : ''}</span>${a.url ? ` · ${ext(a.url, 'Certificate', 'link')}` : ''}</li>`).join('')}</ul>
         <h3>GitHub</h3>
         <p class="stats"><span><b>${c.github.contributionsLastYear.toLocaleString('en')}</b> contributions last year</span><span><b>${c.github.longestStreak}</b>-day longest streak</span></p>`;
     case 'contact':
-      return `<p class="kicker">Message in a bottle</p><h2 id="panel-title">Let's work together</h2>
+      return `<h2 id="panel-title">Let's work together</h2>
         <p class="lead">Open to development, system analysis, or hybrid roles.</p>
         <div class="actions">
           <a class="btn primary" href="${esc(c.contact.cvUrl)}" target="_blank" rel="noopener" data-track="cv">Download CV ${downIcon}</a>
@@ -77,6 +90,8 @@ export interface UIOptions {
   onMapToggle(open: boolean): void;
   /** The captain's portrait in the HUD was clicked: show the About panel. */
   onOpenProfile(): void;
+  /** Rocks, buoys and landmarks drawn on the big map. */
+  map: MapFeatures;
 }
 
 export class UI {
@@ -125,13 +140,14 @@ export class UI {
        </aside>
        <div id="map" role="dialog" aria-modal="true" aria-label="Map and fast travel" hidden>
          <div class="map-card">
-           <div class="map-head"><h2>Archipelago</h2><button class="close" type="button" aria-label="Close map">${closeIcon}</button></div>
+           <div class="map-head"><h2>Sea chart</h2><span class="map-found"></span><button class="close" type="button" aria-label="Close map">${closeIcon}</button></div>
            <div class="map-sea">
-             <svg class="map-isles" viewBox="${-WORLD_RADIUS} ${-WORLD_RADIUS} ${WORLD_RADIUS * 2} ${WORLD_RADIUS * 2}" aria-hidden="true">${islandPaths()}</svg>
-             ${ZONES.map((z) => `<button type="button" class="map-zone" data-zone="${z.id}" style="left:${pct(z.x)};top:${pct(z.z)}">${esc(z.label)}</button>`).join('')}
-             <span class="map-you" aria-hidden="true"></span>
+             ${chartSvg(opts.map)}
+             ${ZONES.map((z) => `<button type="button" class="map-zone" data-zone="${z.id}" style="left:${pct(z.x)};top:${pct(z.z + zoneReach(z.id) + 1)}">${esc(z.label)}</button>`).join('')}
+             <span class="map-you" aria-hidden="true"><svg viewBox="-7 -8 14 16"><path d="M0-7L5.5 6L0 3L-5.5 6Z"/></svg></span>
+             ${compassSvg}
            </div>
-           <p class="muted">Pick an island to sail there instantly.</p>
+           <div class="map-hint" aria-live="polite"></div>
          </div>
        </div>`,
     );
@@ -151,12 +167,7 @@ export class UI {
     hud.querySelector('#minimap')!.addEventListener('click', () => this.toggleMap(true));
     this.mmBoat = hud.querySelector('.mm-boat')!;
     this.renderExplored();
-    this.map.querySelectorAll<HTMLButtonElement>('.map-zone').forEach((b) =>
-      b.addEventListener('click', () => {
-        this.toggleMap(false);
-        this.opts.onTravel(b.dataset.zone as ZoneId);
-      }),
-    );
+    this.wireChart();
     // Race office panel: "Sail to start" buttons.
     this.body.addEventListener('click', (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>('[data-race]');
@@ -181,8 +192,7 @@ export class UI {
     const time = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`;
     this.show(
       'races',
-      `<p class="kicker">Mini-games</p>
-       <h2 id="panel-title">Race Office</h2>
+      `<h2 id="panel-title">Race Office</h2>
        <p class="lead">Pick a course, sail through every gate in order, beat your best time.</p>
        ${RACE_IDS.map((id) => {
          const r = RACES[id];
@@ -222,8 +232,106 @@ export class UI {
     if (open === this.mapOpen) return;
     this.mapOpen = open;
     this.map.hidden = !open;
-    if (open) this.map.querySelector<HTMLElement>('.map-zone')!.focus();
+    if (open) {
+      this.renderChart();
+      this.map.querySelector<HTMLElement>('.close')!.focus({ preventScroll: true });
+      this.picked = null;
+      this.hintKey = '-';
+      this.showHint(null);
+    }
     this.opts.onMapToggle(open);
+  }
+
+  // ------------------------------------------------------------------ sea chart
+
+  private hintKey = '';
+  /** On touch screens the first tap on an island only selects it; the hint box then offers "Sail here". */
+  private picked: ZoneId | null = null;
+
+  private wireChart() {
+    const chart = this.map.querySelector('.map-sea')!;
+    const noHover = matchMedia('(hover: none)').matches;
+    const travel = (zone: ZoneId) => {
+      this.toggleMap(false);
+      this.opts.onTravel(zone);
+    };
+    const pick = (zone: ZoneId) => {
+      if (noHover && this.picked !== zone) {
+        this.picked = zone;
+        this.showHint({ zone });
+      } else travel(zone);
+    };
+    chart.addEventListener('click', (e) => {
+      const t = e.target as Element;
+      const zone = t.closest<HTMLElement | SVGElement>('[data-zone]')?.dataset.zone as ZoneId | undefined;
+      if (zone && !t.closest('.buoy')) return pick(zone);
+      const buoy = t.closest<SVGElement>('.buoy');
+      if (buoy) return pick(buoy.dataset.zone as ZoneId);
+      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | undefined;
+      this.picked = null;
+      this.showHint(poi ? { poi } : null);
+    });
+    const hover = (e: Event) => {
+      const t = e.target as Element;
+      const buoy = t.closest<SVGElement>('.buoy');
+      const zone = (buoy ?? t.closest<HTMLElement | SVGElement>('[data-zone]'))?.dataset.zone as ZoneId | undefined;
+      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | undefined;
+      if (zone) this.showHint({ zone, buoy: buoy?.dataset.key });
+      else if (poi) this.showHint({ poi });
+      else if (!this.picked) this.showHint(null);
+    };
+    chart.addEventListener('pointerover', hover);
+    chart.addEventListener('focusin', hover);
+    chart.addEventListener('pointerleave', () => !this.picked && this.showHint(null));
+    this.map.querySelector('.map-hint')!.addEventListener('click', (e) => {
+      const go = (e.target as Element).closest<HTMLElement>('[data-go]');
+      if (go) travel(go.dataset.go as ZoneId);
+    });
+  }
+
+  /** Paints which buoys have been opened, and the overall count. */
+  private renderChart() {
+    this.map.querySelectorAll<SVGElement>('.buoy').forEach((b) => b.classList.toggle('found', this.explored.has(b.dataset.key!)));
+    this.map.querySelector('.map-found')!.innerHTML = `${chestIcon}<b>${this.explored.size}</b>/${this.total}`;
+  }
+
+  private showHint(h: { zone: ZoneId; buoy?: string } | { poi: PoiId } | null) {
+    const key = !h ? '' : 'poi' in h ? `poi:${h.poi}` : `${h.zone}:${h.buoy ?? ''}:${this.picked === h.zone}`;
+    if (key === this.hintKey) return;
+    this.hintKey = key;
+    const box = this.map.querySelector<HTMLElement>('.map-hint')!;
+    const zone = h && 'zone' in h ? h.zone : null;
+    this.map.querySelectorAll<Element>('[data-zone]').forEach((el) => el.classList.toggle('on', (el as HTMLElement).dataset.zone === zone));
+    this.map.querySelector('.map-chart')!.classList.toggle('routes-on', zone === 'games' || (!!h && 'poi' in h && h.poi === 'office'));
+    if (!h) {
+      const left = this.total - this.explored.size;
+      box.className = 'map-hint';
+      box.innerHTML = `<span class="mh-icon">${compassMini}</span><span class="mh-text"><b>Where to, captain?</b><small>${
+        left ? `${left} treasures still out there. Hover an island for a hint, click to sail there.` : 'Every treasure found. Nice sailing!'
+      }</small></span>`;
+      return;
+    }
+    if ('poi' in h) {
+      const p = POI_HINTS[h.poi];
+      box.className = `map-hint poi-${h.poi}`;
+      box.innerHTML = `<span class="mh-icon">${poiIcon[h.poi]}</span><span class="mh-text"><b>${p.title}</b><small>${p.text}</small></span>`;
+      return;
+    }
+    const z = ZONES.find((q) => q.id === h.zone)!;
+    const ms = this.opts.map.markers.filter((m) => m.zone === h.zone);
+    const found = ms.filter((m) => this.explored.has(m.key)).length;
+    const buoy = h.buoy ? ms.find((m) => m.key === h.buoy) : undefined;
+    const pips = ms
+      .slice(0, 24)
+      .map((m) => `<i class="${this.explored.has(m.key) ? 'got' : ''}" style="--c:${m.color}"></i>`)
+      .join('');
+    const line = buoy
+      ? `${esc(buoy.title)} · ${this.explored.has(buoy.key) ? 'already opened' : 'not opened yet'}`
+      : ZONE_HINTS[h.zone];
+    const go = this.picked === h.zone ? `<button type="button" class="mh-go" data-go="${h.zone}">Sail here</button>` : '';
+    box.className = 'map-hint';
+    box.innerHTML = `<span class="mh-icon" style="--c:${ms[0]?.color ?? '#f2a13a'}">${isleIcon}</span>
+      <span class="mh-text"><b>${esc(z.label)}<em>${found}/${ms.length} found</em></b><small>${line}</small><span class="mh-pips">${pips}</span></span>${go}`;
   }
 
   /** Markers the visitor has opened ("treasures found"), kept between visits. */
@@ -253,6 +361,7 @@ export class UI {
     if (!this.mapOpen) return;
     this.you.style.left = `${50 + (x / WORLD_RADIUS) * 50}%`;
     this.you.style.top = `${50 + (z / WORLD_RADIUS) * 50}%`;
+    this.you.style.transform = `rotate(${-heading}rad)`;
   }
 
   /** Shows "E Open · Kawal" (or "⚓ Kawal" on touch) while the boat is near a marker. */

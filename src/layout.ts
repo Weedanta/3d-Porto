@@ -8,8 +8,8 @@ import data from './content/content.json';
 
 export type LinkKind = 'live' | 'github' | 'video' | 'other';
 export interface Link { label: string; url: string; kind: LinkKind }
-export interface Experience { id: string; org: string; role: string; location: string; start: string; end?: string; bullets: string[]; tech: string[]; buoyColor?: string }
-export interface Project { id: string; title: string; summary: string; tech: string[]; links: Link[]; featured: boolean; year?: number; image?: string; buoyColor?: string }
+export interface Experience { id: string; org: string; role: string; location: string; start: string; end?: string; description?: string; bullets: string[]; tech: string[]; buoyColor?: string }
+export interface Project { id: string; title: string; summary: string; description?: string; highlights?: string[]; tech: string[]; links: Link[]; featured: boolean; year?: number; image?: string; buoyColor?: string }
 export interface Content {
   profile: { fullName: string; name: string; headline: string; role: string; bio: string[]; location: string; easterEggs: string[] };
   education: { school: string; program: string; start: string; end?: string; gpa?: string }[];
