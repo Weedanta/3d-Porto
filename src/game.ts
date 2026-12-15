@@ -62,7 +62,7 @@ import {
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider } from './sim';
 import { UI } from './ui';
 import { buildShoreField, createWater, damping, SUN_DIR, waveSample, type WaveSample } from './water';
-import { buildWorld, createBlobShadow, createMonument, createShip, texturize, createWake, wind } from './world';
+import { buildWorld, createBlobShadow, createMonument, createShip, createSky, texturize, createWake, wind } from './world';
 
 const NO_CONTROLS = { throttle: 0, steer: 0, boost: false };
 const FOG = { color: '#b9e2e2', near: 80, far: 215 };
@@ -244,6 +244,9 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const scene = new Scene();
   scene.background = new Color(FOG.color);
   scene.fog = new Fog(FOG.color, FOG.near, FOG.far);
+  // Blue gradient sky with soft cumulus (the share poster's sky); its horizon is the fog colour.
+  const sky = createSky(FOG.color);
+  scene.add(sky.group);
   const hemi = new HemisphereLight('#fff3dc', '#3d8a86', 1.45);
   scene.add(hemi);
   const sun = new DirectionalLight('#ffe8c2', 2.1);
@@ -347,8 +350,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const sea = (x: number, z: number) => waveSample(x, z, time, damping(field.distance(x, z)), ws);
   const seaHeight = (x: number, z: number) => sea(x, z).h;
 
-  // Camera rig: fixed world orientation, follows with damping and a small look-ahead.
-  const OFFSET = new Vector3(0, 30, 24);
+  // Camera rig: fixed world orientation, follows with damping and a small look-ahead. Low and behind the ship,
+  // aimed above it, so the horizon, the blue sky and the clouds are in view (the same framing as the share poster).
+  const OFFSET = new Vector3(0, 9, 20);
+  const AIM = new Vector3(0, 3, -8);
+  const aimAt = new Vector3();
   const target = new Vector3(boat.x, 0, boat.z);
 
   const input = new Input(hud);
@@ -780,6 +786,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       flashWas = flash > 0;
       stormFog.copy(FOG_COLOR).lerp(STORM_COLOR, stormT * 0.85);
       (scene.background as Color).copy(stormFog);
+      sky.setStorm(stormT * 0.85);
       scene.fog!.color.copy(stormFog);
       water.uniforms.uFog.value.copy(stormFog);
       const near = FOG.near - stormT * 50;
@@ -866,8 +873,9 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
     camera.position.x += (Math.random() - 0.5) * shake * 0.8;
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
-    camera.lookAt(target);
+    camera.lookAt(aimAt.copy(AIM).multiplyScalar(zoom * introZoom).add(target));
     if (debug) (window as unknown as { __camHook?: (cam: typeof camera, t: number) => void }).__camHook?.(camera, time);
+    sky.update(camera.position, dt);
 
     // Sun and its shadow frustum follow the view (snapped to whole metres to avoid shimmering).
     const sx = Math.round(target.x);

@@ -22,12 +22,12 @@
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="Game poster: a little sailing ship with the Wedanta logo on its sails, next to a giant WEDANTA monument, under the title Sail to Banyuning." />
+    <meta property="og:image:alt" content="Game poster: a little sailing ship with a dragon figurehead and the Wedanta logo on its sails, next to a giant WEDANTA monument, under the title Sail to Banyuning." />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Sail to Banyuning · Bagus Wedanta" />
     <meta name="twitter:description" content="A 3D portfolio you can sail. Steer a little ship between islands to find projects, experience and skills." />
     <meta name="twitter:image" content="https://sail.baguswedanta.com/og.jpg" />
-    <meta name="twitter:image:alt" content="Game poster: a little sailing ship with the Wedanta logo on its sails, next to a giant WEDANTA monument, under the title Sail to Banyuning." />
+    <meta name="twitter:image:alt" content="Game poster: a little sailing ship with a dragon figurehead and the Wedanta logo on its sails, next to a giant WEDANTA monument, under the title Sail to Banyuning." />
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
@@ -94,6 +94,12 @@
         background: rgba(10, 40, 52, .25); }
       html.touch-ui .keys { display: none !important; }
       #boot a { color: var(--accent); }
+      /* Title logo (same art as the share poster): floats over the sea while loading and on the start screen. */
+      #boot-logo { position: absolute; top: max(5vh, env(safe-area-inset-top)); left: 50%; width: min(560px, 84vw); height: auto; transform: translateX(-50%);
+        filter: drop-shadow(0 6px 14px rgba(8, 30, 45, .25)); animation: logo-in .9s cubic-bezier(.2, 1.4, .4, 1) both, bob 4s ease-in-out 1s infinite; }
+      @keyframes logo-in { from { opacity: 0; transform: translateX(-50%) translateY(-24px) scale(.85); } }
+      @keyframes bob { 50% { transform: translateX(-50%) translateY(6px) rotate(-.6deg); } }
+      @media (max-height: 520px) { #boot-logo { width: min(380px, 60vw); top: 3vh; } }
 
       /* HUD (hidden until sailing) */
       #hud { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
@@ -339,6 +345,7 @@
       </p>
     </div>
     <div id="boot" role="status" aria-live="polite">
+      <img id="boot-logo" src="/title.webp" width="1204" height="609" alt="Sail to Banyuning: a 3D portfolio by Bagus Wedanta" decoding="async" fetchpriority="high" />
       <svg class="loader" viewBox="0 0 92 92" aria-hidden="true"><circle class="track" cx="46" cy="46" r="44"/><circle class="fill" id="boot-fill" cx="46" cy="46" r="44"/></svg>
       <div class="bottom">
       <p id="boot-text">Loading Banyuning</p>
