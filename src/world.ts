@@ -2,7 +2,7 @@
  * Procedural art for the archipelago. Every texture is painted on a canvas at load time and every model is
  * built from code, so the world costs 0 KB of image/model downloads.
  * Look: hand-made low-poly with grain, organic island outlines, foliage made of many small instanced leaves
- * (one draw call per kind), soft real-time shadows and a jukung painted like the ones on Bali's beaches.
+ * (one draw call per kind), soft real-time shadows and an original cartoon sailing ship.
  */
 import {
   AdditiveBlending,
@@ -31,7 +31,9 @@ import {
   TubeGeometry,
   Vector3,
   type Material,
+  type Texture,
 } from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ISLAND_SHAPES, rng, ZONES, type Zone, type ZoneId } from './layout';
 import { blobRadius, type CircleCollider } from './sim';
 
@@ -302,7 +304,7 @@ function makeMaterials() {
   const t = textures();
   return {
     island: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
-    rock: new MeshLambertMaterial({ vertexColors: true, map: t.grain, flatShading: true }),
+    rock: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
     leaf: sway(new MeshLambertMaterial({ map: t.leaf, alphaTest: 0.5, side: DoubleSide }), 0.05),
     frond: sway(new MeshLambertMaterial({ map: t.frond, alphaTest: 0.45, side: DoubleSide, color: '#6fb04e' }), 0.035),
     trunk: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
@@ -335,6 +337,64 @@ function beam(a: Vector3, b: Vector3, r: number, mat: Material, segments = 5) {
   return m;
 }
 
+/**
+ * Gives props the same hand-painted look as the islands: every vertex gets the mesh colour mottled by world-scale
+ * noise, and UVs are box-projected at a fixed density so the shared grain texture has the same size everywhere
+ * (no stretched or missing grain on spheres, boxes or tubes). Basic (unlit) materials and textured ones are skipped.
+ */
+export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed = 0) {
+  const grain = textures().grain;
+  const base = new Map<Material, Color>();
+  const meshes: Mesh[] = [];
+  root.traverse((o) => {
+    const m = o as Mesh;
+    if (!m.isMesh || Array.isArray(m.material)) return;
+    const mat = m.material as MeshLambertMaterial;
+    if (!(mat instanceof MeshLambertMaterial) || (mat.map && mat.map !== grain)) return;
+    if (!base.has(mat)) base.set(mat, mat.color.clone());
+    meshes.push(m);
+  });
+  const c = new Color();
+  const n = new Vector3();
+  for (const m of meshes) {
+    const mat = m.material as MeshLambertMaterial;
+    const geo = (m.geometry = m.geometry.clone());
+    if (!geo.attributes.normal) geo.computeVertexNormals();
+    const p = geo.attributes.position;
+    const nor = geo.attributes.normal;
+    const old = mat.vertexColors ? geo.attributes.color : null;
+    const col: number[] = [];
+    const uv: number[] = [];
+    m.updateWorldMatrix(true, false);
+    const w = new Vector3();
+    for (let i = 0; i < p.count; i++) {
+      w.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld);
+      n.fromBufferAttribute(nor, i).transformDirection(m.matrixWorld);
+      const ax = Math.abs(n.x);
+      const ay = Math.abs(n.y);
+      const az = Math.abs(n.z);
+      if (ay >= ax && ay >= az) uv.push(w.x * density, w.z * density);
+      else if (ax >= az) uv.push(w.z * density, w.y * density);
+      else uv.push(w.x * density, w.y * density);
+      if (old) c.fromBufferAttribute(old as never, i);
+      else c.copy(base.get(mat)!);
+      const k = 1 - variation / 2 + variation * fbm(w.x * 0.9 + w.y * 0.5, w.z * 0.9 - w.y * 0.4, seed + 11, 3);
+      // light from above reads as sun-bleached, undersides slightly darker (like the island slopes)
+      const shade = 0.94 + 0.08 * n.y;
+      col.push(c.r * k * shade, c.g * k * shade, c.b * k * shade);
+    }
+    geo.setAttribute('color', new Float32BufferAttribute(col, 3));
+    geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  }
+  for (const mat of base.keys()) {
+    const l = mat as MeshLambertMaterial;
+    l.color.set('#ffffff');
+    l.vertexColors = true;
+    l.map = grain;
+    l.needsUpdate = true;
+  }
+}
+
 function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
   o.traverse((c) => {
     c.castShadow = cast;
@@ -343,29 +403,49 @@ function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
   return o;
 }
 
-/** Irregular rock with mossy tops: displaced icosahedron, darker underneath. */
-function rockGeometry(seed: number) {
-  const g = new IcosahedronGeometry(1, 1);
+/**
+ * Irregular rock with mossy tops, painted like the island slopes: finer mesh, mottled stone, moss patches
+ * on top, a wet dark band and sand at the waterline, box-projected grain at the island's density.
+ */
+function rockGeometry(seed: number, detail = 3) {
+  const g = new IcosahedronGeometry(1, detail);
   const p = g.attributes.position;
   const cols: number[] = [];
+  const uvs: number[] = [];
   const v = new Vector3();
   const c = new Color();
-  const low = new Color('#5d6168');
-  const high = new Color('#b0ada1');
-  const moss = new Color('#7f9a56');
+  const low = new Color('#5f6168');
+  const high = new Color('#aca596');
+  const moss = new Color('#6f9a4e');
+  const moss2 = new Color('#9cba5f');
+  const wet = new Color('#4a4e52');
+  const sand = new Color('#d9c79b');
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
     const n = fbm(v.x * 1.1 + v.y * 0.7 + 5, v.z * 1.1 - v.y * 0.6 + 5, seed, 3);
     v.multiplyScalar(0.75 + 0.5 * n);
     v.y *= 0.82;
     p.setXYZ(i, v.x, v.y, v.z);
-    c.copy(low).lerp(high, smoothstep(-0.6, 0.55, v.y));
-    if (v.y > 0.4 && n > 0.5) c.lerp(moss, 0.55);
+    const m = fbm(v.x * 3 + 2, v.z * 3 - v.y * 2, seed + 7, 3);
+    c.copy(low).lerp(high, smoothstep(-0.6, 0.55, v.y) * (0.75 + 0.5 * m));
+    const mossy = smoothstep(0.2, 0.55, v.y + (m - 0.5) * 0.6);
+    c.lerp(new Color().copy(moss).lerp(moss2, m), mossy * 0.85);
+    c.lerp(wet, (1 - smoothstep(-0.05, 0.12, v.y)) * 0.6);
+    c.lerp(sand, (1 - smoothstep(-0.32, -0.12, v.y)) * 0.5);
     cols.push(c.r, c.g, c.b);
+    const ax = Math.abs(v.x);
+    const ay = Math.abs(v.y);
+    const az = Math.abs(v.z);
+    if (ay >= ax && ay >= az) uvs.push(v.x * 0.5, v.z * 0.5);
+    else if (ax >= az) uvs.push(v.z * 0.5, v.y * 0.5);
+    else uvs.push(v.x * 0.5, v.y * 0.5);
   }
   g.setAttribute('color', new Float32BufferAttribute(cols, 3));
-  g.computeVertexNormals();
-  return g;
+  g.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
+  g.deleteAttribute('normal');
+  const smooth = mergeVertices(g, 1e-4);
+  smooth.computeVertexNormals();
+  return smooth;
 }
 
 function trunkGeometry() {
@@ -460,7 +540,7 @@ interface Style {
 const STYLE: Record<ZoneId, Style> = {
   profile: { height: 2.3, palms: 3, bushes: 4, tufts: 46, keepOut: 4.2 },
   projects: { height: 2.7, palms: 5, bushes: 5, tufts: 60, keepOut: 4.8 },
-  skills: { height: 2.1, palms: 2, bushes: 3, tufts: 38, keepOut: 2.8 },
+  skills: { height: 2.1, palms: 2, bushes: 3, tufts: 38, keepOut: 6.2 },
   achievements: { height: 6.2, rocky: true, palms: 1, bushes: 3, tufts: 26, keepOut: 1.6 },
   career: { height: 2.0, palms: 2, bushes: 3, tufts: 36, keepOut: 2.6 },
   contact: { height: 2.2, palms: 2, bushes: 3, tufts: 30, keepOut: 2.0 },
@@ -700,30 +780,235 @@ function bale(w = 2.3) {
   return shadows(g);
 }
 
+// ---------------------------------------------------------------- Skill Cargo: wooden crates stamped with tool logos
+/** Top tools shown as cargo crates (simplified marks drawn on a canvas, no image downloads). */
+const CARGO = ['TypeScript', 'Go', 'Rust', 'Kotlin', 'PostgreSQL'] as const;
+type Cargo = (typeof CARGO)[number];
+
+/** Plank-and-frame crate face with grain; returns the 2D context to stamp on. */
+function woodFace(size: number, seed: number) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  const rnd = (() => {
+    let x = seed * 9301 + 49297;
+    return () => ((x = (x * 9301 + 49297) % 233280) / 233280);
+  })();
+  const planks = 4;
+  const h = size / planks;
+  for (let i = 0; i < planks; i++) {
+    const l = 0.9 + rnd() * 0.18;
+    g.fillStyle = `rgb(${Math.round(176 * l)},${Math.round(122 * l)},${Math.round(70 * l)})`;
+    g.fillRect(0, i * h, size, h);
+    // grain streaks
+    for (let k = 0; k < 14; k++) {
+      g.strokeStyle = `rgba(90,52,24,${0.08 + rnd() * 0.14})`;
+      g.lineWidth = 1 + rnd() * 2;
+      const y = i * h + rnd() * h;
+      g.beginPath();
+      g.moveTo(0, y);
+      g.bezierCurveTo(size * 0.3, y + (rnd() - 0.5) * 8, size * 0.7, y + (rnd() - 0.5) * 8, size, y + (rnd() - 0.5) * 6);
+      g.stroke();
+    }
+    // knot
+    if (rnd() < 0.5) {
+      g.fillStyle = 'rgba(80,44,20,.35)';
+      g.beginPath();
+      g.ellipse(rnd() * size, i * h + h / 2, 7, 4, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.fillStyle = 'rgba(50,28,12,.55)'; // gap between planks
+    g.fillRect(0, i * h, size, 3);
+  }
+  // Frame battens + nails.
+  const f = size * 0.1;
+  g.fillStyle = '#7a4d27';
+  g.fillRect(0, 0, size, f);
+  g.fillRect(0, size - f, size, f);
+  g.fillRect(0, 0, f, size);
+  g.fillRect(size - f, 0, f, size);
+  g.strokeStyle = 'rgba(30,16,6,.5)';
+  g.lineWidth = 3;
+  g.strokeRect(f, f, size - 2 * f, size - 2 * f);
+  g.strokeRect(1.5, 1.5, size - 3, size - 3);
+  g.fillStyle = '#3a3a3a';
+  for (const [x, y] of [[f / 2, f / 2], [size - f / 2, f / 2], [f / 2, size - f / 2], [size - f / 2, size - f / 2]]) {
+    g.beginPath();
+    g.arc(x, y, size * 0.014, 0, Math.PI * 2);
+    g.fill();
+  }
+  return { canvas: c, g };
+}
+
+function roundRect(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+/** Simplified mark for each tool, centred at (cx, cy) with size s. */
+function drawLogo(g: CanvasRenderingContext2D, name: Cargo, cx: number, cy: number, s: number) {
+  g.save();
+  g.translate(cx - s / 2, cy - s / 2);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  switch (name) {
+    case 'TypeScript':
+      roundRect(g, 0, 0, s, s, s * 0.1);
+      g.fillStyle = '#3178c6';
+      g.fill();
+      g.fillStyle = '#fff';
+      g.font = `800 ${s * 0.46}px system-ui, sans-serif`;
+      g.textAlign = 'right';
+      g.textBaseline = 'alphabetic';
+      g.fillText('TS', s * 0.92, s * 0.9);
+      break;
+    case 'Go':
+      g.fillStyle = '#00add8';
+      g.font = `italic 900 ${s * 0.62}px system-ui, sans-serif`;
+      g.fillText('GO', s * 0.6, s * 0.52);
+      g.strokeStyle = '#00add8';
+      g.lineCap = 'round';
+      g.lineWidth = s * 0.045;
+      for (const [y, x0, x1] of [[0.36, 0.0, 0.2], [0.5, -0.04, 0.16], [0.64, 0.02, 0.18]]) {
+        g.beginPath();
+        g.moveTo(s * x0, s * y);
+        g.lineTo(s * x1, s * y);
+        g.stroke();
+      }
+      break;
+    case 'Rust': {
+      const r = s * 0.42;
+      g.translate(s / 2, s / 2);
+      g.fillStyle = '#1b1b1b';
+      g.beginPath();
+      const teeth = 16;
+      for (let i = 0; i < teeth * 2; i++) {
+        const a = (i / (teeth * 2)) * Math.PI * 2;
+        const rr = i % 2 ? r * 0.86 : r;
+        g.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+      }
+      g.closePath();
+      g.fill();
+      g.fillStyle = '#f0e0c8';
+      g.beginPath();
+      g.arc(0, 0, r * 0.7, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#1b1b1b';
+      g.font = `900 ${s * 0.48}px Georgia, serif`;
+      g.fillText('R', 0, s * 0.03);
+      break;
+    }
+    case 'Kotlin': {
+      const grad = g.createLinearGradient(0, s, s, 0);
+      grad.addColorStop(0, '#e44857');
+      grad.addColorStop(0.5, '#c711e1');
+      grad.addColorStop(1, '#7f52ff');
+      g.fillStyle = grad;
+      g.beginPath();
+      g.moveTo(s * 0.05, s * 0.05);
+      g.lineTo(s * 0.95, s * 0.05);
+      g.lineTo(s * 0.5, s * 0.5);
+      g.lineTo(s * 0.95, s * 0.95);
+      g.lineTo(s * 0.05, s * 0.95);
+      g.closePath();
+      g.fill();
+      break;
+    }
+    case 'PostgreSQL': {
+      // A friendly blue elephant head.
+      g.fillStyle = '#336791';
+      g.strokeStyle = '#fff';
+      g.lineWidth = s * 0.04;
+      g.beginPath(); // ear
+      g.ellipse(s * 0.3, s * 0.42, s * 0.2, s * 0.26, -0.2, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.beginPath(); // head
+      g.ellipse(s * 0.56, s * 0.4, s * 0.3, s * 0.28, 0, 0, Math.PI * 2);
+      g.fill();
+      g.stroke();
+      g.lineCap = 'round';
+      g.lineWidth = s * 0.16; // trunk
+      g.strokeStyle = '#336791';
+      g.beginPath();
+      g.moveTo(s * 0.72, s * 0.55);
+      g.quadraticCurveTo(s * 0.8, s * 0.82, s * 0.62, s * 0.9);
+      g.stroke();
+      g.fillStyle = '#fff';
+      g.beginPath(); // eye
+      g.arc(s * 0.62, s * 0.34, s * 0.045, 0, Math.PI * 2);
+      g.fill();
+      break;
+    }
+  }
+  g.restore();
+}
+
+function cargoTextures(name: Cargo, seed: number) {
+  const make = (withLogo: boolean) => {
+    const size = 256;
+    const { canvas, g } = woodFace(size, seed + (withLogo ? 0 : 7));
+    if (withLogo) {
+      // Painted label plate, logo, burnt-in name.
+      g.fillStyle = 'rgba(250,240,220,.92)';
+      roundRect(g, 46, 40, 164, 176, 14);
+      g.fill();
+      g.strokeStyle = 'rgba(60,34,14,.6)';
+      g.lineWidth = 4;
+      g.stroke();
+      drawLogo(g, name, 128, 112, 104);
+      g.fillStyle = '#4a2a12';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = `900 ${name.length > 8 ? 20 : 24}px system-ui, sans-serif`;
+      g.fillText(name.toUpperCase(), 128, 190);
+    }
+    const t = new CanvasTexture(canvas);
+    t.colorSpace = SRGBColorSpace;
+    t.anisotropy = 4;
+    return t;
+  };
+  return { logo: make(true), plain: make(false) };
+}
+
 function crates(): Animated {
-  const m = materials();
   const g = new Group();
+  const S = 1.6; // crate size
+  // Pyramid stack in front, facing the camera (+Z): three on the ground, two on top.
   const spots: [number, number, number, number][] = [
-    [-0.55, 0, 0.45, 0.2],
-    [0.5, 0, 0.5, -0.15],
-    [0, 0, -0.55, 0.4],
-    [-0.1, 1, 0.1, 0.1],
-    [0.9, 0, -0.9, 0.7],
+    [-1.72, 0, 0.1, 0.06],
+    [0, 0, 0.25, -0.03],
+    [1.72, 0, 0.05, 0.05],
+    [-0.86, 1, 0.15, -0.05],
+    [0.88, 1, 0.12, 0.07],
   ];
-  for (const [x, level, z, rot] of spots) {
-    const c = new Mesh(new BoxGeometry(0.95, 0.95, 0.95), m.wood);
-    c.position.set(x, 0.48 + level * 0.95, z);
+  const box = new BoxGeometry(S, S, S);
+  spots.forEach(([x, level, z, rot], i) => {
+    const t = cargoTextures(CARGO[i], i + 1);
+    const plain = new MeshLambertMaterial({ map: t.plain });
+    const logo = new MeshLambertMaterial({ map: t.logo });
+    // Box face order: +x, -x, +y, -y, +z, -z. Logo on the front and on the lid (the camera looks down).
+    const c = new Mesh(box, [plain, plain, logo, plain, logo, plain]);
+    c.position.set(x, S / 2 + level * S, z);
     c.rotation.y = rot;
     g.add(c);
+  });
+  // A barrel and a loose rope coil to make it feel like a dockside warehouse.
+  const barrel = new Mesh(new CylinderGeometry(0.42, 0.42, 1.1, 14), lambert('#93613a', false));
+  barrel.position.set(-3.0, 0.55, -0.7);
+  const hoop = lambert('#4b4b4b', false);
+  for (const y of [0.2, 0.9]) {
+    const h = new Mesh(new CylinderGeometry(0.435, 0.435, 0.07, 14), hoop);
+    h.position.set(-3.0, y, -0.7);
+    g.add(h);
   }
-  for (const [x, z] of [
-    [-1.5, -0.5],
-    [-1.2, 0.6],
-  ]) {
-    const barrel = new Mesh(new CylinderGeometry(0.36, 0.36, 0.95, 12), lambert('#93613a'));
-    barrel.position.set(x, 0.48, z);
-    g.add(barrel);
-  }
+  g.add(barrel);
+  texturize(barrel, 2, 0.2, 5);
   return { group: shadows(g) };
 }
 
@@ -907,7 +1192,7 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
         place({ group: bale(2.0) }, 2.6, -1.8, -0.4);
         break;
       case 'skills':
-        place(crates(), 0, 0, 0.3);
+        place(crates(), 0, 0.6, 0); // front faces the camera
         break;
       case 'achievements':
         place(flagPole(m.gold, 3.4), 0, 0);
@@ -953,7 +1238,7 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
   group.add(leaves.build(new PlaneGeometry(1, 1), m.leaf));
   group.add(tufts.build(tuftGeometry(), m.tuft, false));
   group.add(flowers.build(new IcosahedronGeometry(0.09, 0), m.flower, false));
-  group.add(pebbles.build(rockGeometry(4), m.rock));
+  group.add(pebbles.build(rockGeometry(4, 1), m.rock));
 
   // Rocks in open water, partly submerged.
   const rand = rng(99);
@@ -965,120 +1250,228 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
     o.updateMatrix();
     seaRockBatch.add(o.matrix);
   }
-  group.add(seaRockBatch.build(rockGeometry(9), m.rock));
+  group.add(seaRockBatch.build(rockGeometry(9, 2), m.rock));
 
   return { group, peaks, update: (t) => updates.forEach((u) => u(t)) };
 }
 
-// ---------------------------------------------------------------- jukung
+// ---------------------------------------------------------------- the ship
+
+/** Cream canvas with a gold sun-compass and "BW" — the emblem on the sails and the flag. */
+function emblem(w: number, h: number, bg: string) {
+  return paint(w, h, (ctx) => {
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    // faint cloth seams
+    ctx.strokeStyle = 'rgba(120, 90, 50, 0.18)';
+    ctx.lineWidth = 2;
+    for (let x = w / 6; x < w; x += w / 6) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+    const cx = w / 2;
+    const cy = h / 2;
+    const r = Math.min(w, h) * 0.3;
+    ctx.fillStyle = '#f2a13a';
+    ctx.beginPath();
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2 - Math.PI / 2;
+      const rr = i % 4 === 0 ? r : i % 2 === 0 ? r * 0.62 : r * 0.42;
+      ctx.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#d8432f';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff8ea';
+    ctx.font = `800 ${Math.round(r * 0.34)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BW', cx, cy + 1);
+  });
+}
+
+/** A square sail, bellied forward (towards -z) by the wind. */
+function squareSail(width: number, height: number, map: Texture) {
+  const geo = new PlaneGeometry(width, height, 10, 6);
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const u = p.getX(i) / (width / 2);
+    const v = p.getY(i) / (height / 2);
+    p.setZ(i, -(1 - u * u) * (1 - 0.35 * v * v) * width * 0.16);
+  }
+  geo.computeVertexNormals();
+  return new Mesh(geo, new MeshLambertMaterial({ map, side: DoubleSide }));
+}
 
 /**
- * Jukung: painted dugout hull with a swordfish beak, bamboo outriggers on arched crossbeams,
- * a striped triangular sail and a pennant. Bow points to -Z.
+ * The player's ship: an original chubby cartoon sloop. Teal hull with a gold band, plank deck and railing,
+ * stern cabin with round windows, little cannons, a sea-turtle figurehead (Lovina's turtles), two square
+ * sails with the BW sun-compass emblem, a crow's nest and a pennant. Bow faces -Z.
  */
-export function createJukung() {
+export function createShip() {
   const t = textures();
   const root = new Group();
   const body = new Group();
   root.add(body);
+  const wood = new MeshLambertMaterial({ color: '#7a4f2c', map: t.grain });
+  const dark = new MeshLambertMaterial({ color: '#4a2f1b', map: t.grain });
+  const gold = lambert('#e9b649');
 
-  // Hull: a sphere reshaped into a canoe; the paint bands follow the original latitude.
-  const hullGeo = new SphereGeometry(1, 32, 16);
+  // Hull: a sphere reshaped into a round-bellied hull, flat deck on top, bow and stern raised.
+  const DECK = 0.42;
+  const hullShape = (x: number, y: number, z: number) => {
+    const rise = z < 0 ? 0.35 * z ** 4 : 0.5 * z ** 4; // the stern rises a little more (the cabin sits there)
+    return new Vector3(x * 1.08 * (1 - 0.3 * z * z), Math.min(y, DECK) * 0.95 + rise, z * 2.5);
+  };
+  const hullGeo = new SphereGeometry(1, 36, 18);
   const p = hullGeo.attributes.position;
   const cols: number[] = [];
-  const paint = (y: number) => {
-    if (y >= 0.42) return '#8a5a34'; // deck boards
-    if (y >= 0.22) return '#f6f1e4';
-    if (y >= 0.1) return '#d8432f';
-    if (y >= 0.03) return '#f2c230';
-    if (y >= -0.08) return '#f6f1e4';
-    if (y >= -0.3) return '#1f6b98';
-    return '#173447';
-  };
   const c = new Color();
+  const band = (y: number) => {
+    if (y >= DECK) return '#9a6a3e'; // deck planks
+    if (y >= 0.3) return '#f3ead6';
+    if (y >= 0.2) return '#e9b649';
+    if (y >= -0.25) return '#1f8a8a';
+    if (y >= -0.33) return '#f3ead6';
+    return '#28404f';
+  };
+  const v = new Vector3();
   for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
     const y = p.getY(i);
-    const z = p.getZ(i);
-    c.set(paint(y));
+    c.set(band(y));
     cols.push(c.r, c.g, c.b);
-    const yy = Math.min(y, 0.42);
-    const rise = z < 0 ? 0.5 * z ** 4 : 0.32 * z ** 4; // bow and stern sweep up, the bow more
-    p.setXYZ(i, x * 0.6 * (1 - 0.32 * Math.abs(z)), yy * 0.62 + rise, z * 2.6);
+    v.copy(hullShape(p.getX(i), y, p.getZ(i)));
+    p.setXYZ(i, v.x, v.y, v.z);
   }
   hullGeo.setAttribute('color', new Float32BufferAttribute(cols, 3));
   hullGeo.computeVertexNormals();
-  const hull = new Mesh(hullGeo, new MeshLambertMaterial({ vertexColors: true, map: t.grain }));
-  body.add(hull);
+  body.add(new Mesh(hullGeo, new MeshLambertMaterial({ vertexColors: true, map: t.grain })));
 
-  // Eyes on the bow (jukung are painted to "see" the way).
-  for (const side of [-1, 1]) {
-    const eye = new Group();
-    const white = new Mesh(new CircleGeometry(0.13, 12), new MeshBasicMaterial({ color: '#fffdf6' }));
-    const pupil = new Mesh(new CircleGeometry(0.065, 10), new MeshBasicMaterial({ color: '#141414' }));
-    pupil.position.set(0.02, 0, 0.002);
-    eye.add(white, pupil);
-    eye.position.set(side * 0.29, 0.33, -1.95);
-    eye.rotation.y = side * (Math.PI / 2 - 0.35);
-    body.add(eye);
+  // Railing along the deck edge, with posts.
+  const ring = Math.sqrt(1 - DECK * DECK);
+  const railPts: Vector3[] = [];
+  for (let i = 0; i < 40; i++) {
+    const a = (i / 40) * Math.PI * 2;
+    const q = hullShape(Math.cos(a) * ring * 0.97, DECK, Math.sin(a) * ring * 0.97);
+    railPts.push(q);
+    if (i % 5 === 0) body.add(beam(q, q.clone().setY(q.y + 0.32), 0.035, dark, 4));
   }
+  const rail = new CatmullRomCurve3(railPts.map((q) => q.clone().setY(q.y + 0.32)), true);
+  body.add(new Mesh(new TubeGeometry(rail, 80, 0.05, 5, true), dark));
 
-  // Swordfish beak.
-  const beak = new Mesh(new ConeGeometry(0.075, 1.2, 6), lambert('#d8432f'));
-  beak.rotation.x = -Math.PI / 2 + 0.28;
-  beak.position.set(0, 0.68, -2.95);
-  body.add(beak);
-
-  // Outriggers (katir) with upturned bows and arched crossbeams (iwa).
-  const bamboo = new MeshLambertMaterial({ color: '#d9b866', map: t.grain });
-  const wood = lambert('#6e4a2c');
-  for (const s of [-1, 1]) {
-    const curve = new CatmullRomCurve3([
-      new Vector3(s * 2.25, 0.02, 1.9),
-      new Vector3(s * 2.25, 0, 0.4),
-      new Vector3(s * 2.25, 0.04, -1.1),
-      new Vector3(s * 2.25, 0.22, -2.0),
-      new Vector3(s * 2.25, 0.58, -2.45),
-    ]);
-    body.add(new Mesh(new TubeGeometry(curve, 24, 0.1, 6), bamboo));
+  // Stern cabin with a roof deck and round windows (facing aft, +z).
+  const cabin = new Group();
+  const walls = new Mesh(new BoxGeometry(1.35, 0.7, 0.95), new MeshLambertMaterial({ color: '#f3ead6', map: t.grain }));
+  walls.position.y = 0.35;
+  const roof = new Mesh(new BoxGeometry(1.55, 0.12, 1.15), wood);
+  roof.position.y = 0.76;
+  cabin.add(walls, roof);
+  for (const x of [-0.35, 0.35]) {
+    const win = new Mesh(new CircleGeometry(0.15, 14), new MeshBasicMaterial({ color: '#ffd97a' }));
+    win.position.set(x, 0.38, 0.48);
+    const frame = new Mesh(new TubeGeometry(new CatmullRomCurve3(Array.from({ length: 12 }, (_, i) => new Vector3(Math.cos((i / 12) * Math.PI * 2) * 0.16, Math.sin((i / 12) * Math.PI * 2) * 0.16, 0)), true), 16, 0.03, 4, true), gold);
+    frame.position.copy(win.position);
+    cabin.add(win, frame);
   }
-  for (const z of [-0.95, 0.85]) {
-    const arch = new CatmullRomCurve3([
-      new Vector3(-2.25, 0.12, z),
-      new Vector3(-1.4, 0.72, z),
-      new Vector3(0, 0.82, z),
-      new Vector3(1.4, 0.72, z),
-      new Vector3(2.25, 0.12, z),
-    ]);
-    body.add(new Mesh(new TubeGeometry(arch, 20, 0.055, 5), wood));
+  const door = new Mesh(new BoxGeometry(0.34, 0.5, 0.04), dark);
+  door.position.set(0, 0.27, -0.49);
+  cabin.add(door);
+  cabin.position.set(0, hullShape(0, DECK, 0.62).y, 1.55);
+  body.add(cabin);
+  // Stern lantern.
+  const lantern = new Mesh(new SphereGeometry(0.12, 10, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
+  lantern.position.set(0, cabin.position.y + 1.05, 2.05);
+  body.add(lantern, beam(new Vector3(0, cabin.position.y + 0.8, 2.0), new Vector3(0, cabin.position.y + 1.0, 2.05), 0.025, dark, 4));
+
+  // Little cannons poking out of both sides.
+  for (const side of [-1, 1])
+    for (const z of [-0.7, 0.35]) {
+      const x = hullShape(side, 0.25, z / 2.5).x * 0.98;
+      const barrel = new Mesh(new CylinderGeometry(0.07, 0.09, 0.42, 8), lambert('#2b2b30'));
+      barrel.rotation.z = (side * Math.PI) / 2;
+      barrel.position.set(x + side * 0.1, 0.42, z);
+      const port = new Mesh(new CircleGeometry(0.13, 10), lambert('#173447'));
+      port.position.set(x - side * 0.02, 0.42, z);
+      port.rotation.y = (side * Math.PI) / 2;
+      body.add(port, barrel);
+    }
+
+  // Bowsprit and a sea-turtle figurehead.
+  const bowTip = hullShape(0, DECK, -1);
+  body.add(beam(new Vector3(0, bowTip.y - 0.05, bowTip.z + 0.3), new Vector3(0, bowTip.y + 0.55, bowTip.z - 1.1), 0.06, wood));
+  const turtle = new Group();
+  const shell = new Mesh(new SphereGeometry(0.34, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), new MeshLambertMaterial({ color: '#3f8f5a', flatShading: true }));
+  shell.scale.set(1, 0.7, 1.2);
+  const plate = new Mesh(new CircleGeometry(0.34, 12), lambert('#e9d9a6'));
+  plate.rotation.x = Math.PI / 2;
+  plate.scale.set(1, 1.2, 1);
+  const head = new Mesh(new SphereGeometry(0.15, 10, 8), lambert('#79b86a'));
+  head.position.set(0, 0.05, -0.47);
+  turtle.add(shell, plate, head);
+  for (const s2 of [-1, 1]) {
+    const flipper = new Mesh(new BoxGeometry(0.34, 0.04, 0.14), lambert('#79b86a'));
+    flipper.position.set(s2 * 0.36, 0.02, -0.18);
+    flipper.rotation.y = s2 * -0.5;
+    turtle.add(flipper);
+    const eye = new Mesh(new SphereGeometry(0.035, 6, 4), new MeshBasicMaterial({ color: '#141414' }));
+    eye.position.set(s2 * 0.08, 0.1, -0.58);
+    turtle.add(eye);
   }
+  turtle.rotation.x = -0.55;
+  turtle.position.set(0, bowTip.y + 0.05, bowTip.z - 0.1);
+  body.add(turtle);
 
-  // Mast, striped sail on two spars, pennant.
-  const mastZ = -0.55;
-  body.add(beam(new Vector3(0, 0.3, mastZ), new Vector3(0, 3.7, mastZ), 0.055, wood));
-  const sailGroup = new Group();
-  const A = new Vector3(0, 0.78, -1.45); // tack
-  const B = new Vector3(0, 0.92, 1.45); // clew
-  const C = new Vector3(0, 4.3, -0.35); // peak
-  const sailGeo = new BufferGeometry();
-  sailGeo.setAttribute('position', new Float32BufferAttribute([...A.toArray(), ...B.toArray(), ...C.toArray()], 3));
-  sailGeo.setAttribute('uv', new Float32BufferAttribute([0, 0, 1, 0, 0.35, 1], 2));
-  sailGeo.computeVertexNormals();
-  const sail = new Mesh(sailGeo, new MeshLambertMaterial({ map: t.sail, side: DoubleSide }));
-  sailGroup.add(sail, beam(A, B, 0.04, wood), beam(A, C, 0.045, wood));
-  const pennant = new Mesh(new ConeGeometry(0.12, 0.7, 4), lambert('#d8432f'));
-  pennant.rotation.z = -Math.PI / 2;
-  pennant.position.set(0.35, 4.25, -0.35);
-  sailGroup.add(pennant);
-  sailGroup.position.z = mastZ + 0.35;
-  sailGroup.rotation.y = 0.5; // trimmed out so the sail reads from the camera's angle
-  body.add(sailGroup);
+  // Mast, crow's nest, yards, two square sails and a pennant. The sail group turns as the yards are braced.
+  const mastZ = -0.35;
+  const deckY = hullShape(0, DECK, mastZ / 2.5).y;
+  body.add(beam(new Vector3(0, deckY, mastZ), new Vector3(0, deckY + 5, mastZ), 0.09, wood, 8));
+  const nest = new Mesh(new CylinderGeometry(0.36, 0.28, 0.32, 12, 1, true), new MeshLambertMaterial({ color: '#7a4f2c', map: t.grain, side: DoubleSide }));
+  nest.position.set(0, deckY + 4.1, mastZ);
+  body.add(nest);
+  const sailMap = emblem(256, 192, '#f6efdc');
+  const sails = new Group();
+  const lower = squareSail(2.9, 1.7, sailMap);
+  lower.position.y = deckY + 1.75;
+  const upper = squareSail(2.2, 1.25, sailMap);
+  upper.position.y = deckY + 3.3;
+  sails.add(lower, upper);
+  for (const [y, w] of [
+    [deckY + 2.62, 3.1],
+    [deckY + 0.95, 3.0],
+    [deckY + 3.95, 2.4],
+  ] as const)
+    sails.add(beam(new Vector3(-w / 2, y, 0), new Vector3(w / 2, y, 0), 0.045, dark));
+  // Indonesian flag (Sang Saka Merah Putih): red over white, 3:2, with a little cloth ripple baked in.
+  const flagGeo = new PlaneGeometry(0.96, 0.64, 10, 1).translate(0.48, 0, 0);
+  const fpos = flagGeo.attributes.position;
+  for (let i = 0; i < fpos.count; i++) fpos.setZ(i, Math.sin(fpos.getX(i) * 6.5) * 0.06 * fpos.getX(i));
+  flagGeo.computeVertexNormals();
+  const flagCanvas = document.createElement('canvas');
+  flagCanvas.width = 96;
+  flagCanvas.height = 64;
+  const fctx = flagCanvas.getContext('2d')!;
+  fctx.fillStyle = '#ce1126';
+  fctx.fillRect(0, 0, 96, 32);
+  fctx.fillStyle = '#fbfbf8';
+  fctx.fillRect(0, 32, 96, 32);
+  const flagTex = new CanvasTexture(flagCanvas);
+  flagTex.colorSpace = SRGBColorSpace;
+  const flag = new Mesh(flagGeo, new MeshLambertMaterial({ map: flagTex, side: DoubleSide }));
+  flag.position.set(0.04, deckY + 5.05, 0);
+  sails.add(flag);
+  sails.position.z = mastZ;
+  body.add(sails);
 
+  texturize(root, 1.6, 0.26, 3);
   shadows(root);
-  return { root, body, sail: sailGroup };
+  return { root, body, sail: sails };
 }
 
-/** Soft dark ellipse under the boat so it sits in the water instead of floating over it. */
 export function createBlobShadow() {
   const mesh = new Mesh(
     new PlaneGeometry(3.4, 6.6).rotateX(-Math.PI / 2),
@@ -1137,4 +1530,135 @@ export function createWake(max = 120) {
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     },
   };
+}
+
+// ---------------------------------------------------------------- name monument
+
+/**
+ * "BAGUS WEDANTA" as chunky block letters (one instanced draw call, sampled from canvas text) standing on a
+ * mossy stone plinth in the sea, flanked by two candi-style pillars with lanterns, and a wooden plaque with
+ * the role. Letters face +z (towards the camera). Returns colliders so the boat bumps into it.
+ */
+export function createMonument(name: string, role: string) {
+  const t = textures();
+  const group = new Group();
+
+  // Sample the name into a voxel grid.
+  const H = 26;
+  const cv = document.createElement('canvas');
+  const ctx = cv.getContext('2d', { willReadFrequently: true })!;
+  ctx.font = `900 ${H}px system-ui, "Segoe UI", sans-serif`;
+  const W = Math.ceil(ctx.measureText(name).width) + 4;
+  cv.width = W;
+  cv.height = H + 6;
+  ctx.font = `900 ${H}px system-ui, "Segoe UI", sans-serif`;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#000';
+  ctx.fillText(name, 2, 2);
+  const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+  const cells: [number, number][] = [];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let y = 0; y < cv.height; y++)
+    for (let x = 0; x < cv.width; x++)
+      if (data[(y * cv.width + x) * 4 + 3] > 110) {
+        cells.push([x, y]);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+  const VOX = 0.15;
+  const width = cv.width * VOX;
+  const letters = new InstancedMesh(new BoxGeometry(VOX, VOX, VOX * 6), new MeshLambertMaterial({ map: t.grain }), cells.length);
+  const o = new Object3D();
+  const c = new Color();
+  // One colour per word, like painted wooden letters: warm red, then teal; cream faces on the caps.
+  const firstWord = name.indexOf(' ') > 0 ? ctx.measureText(name.slice(0, name.indexOf(' '))).width + 2 : Infinity;
+  const red = new Color('#e0553a');
+  const teal = new Color('#1f8f8c');
+  const cream = new Color('#fbefd2');
+  const plinthTop = 1.15;
+  cells.forEach(([x, y], i) => {
+    const h = (maxY - y) / (maxY - minY); // 0 bottom .. 1 top
+    o.position.set(x * VOX - width / 2, plinthTop + (maxY - y) * VOX + VOX / 2, 0);
+    o.updateMatrix();
+    letters.setMatrixAt(i, o.matrix);
+    c.copy(firstWord === Infinity ? teal : x < firstWord ? red : teal);
+    if (h > 0.9) c.lerp(cream, 0.75); // painted caps
+    else c.multiplyScalar(0.85 + 0.25 * h); // a little darker towards the base
+    const k = 0.9 + 0.16 * noise2(x * 0.35, y * 0.35, 21);
+    letters.setColorAt(i, c.multiplyScalar(k));
+  });
+  letters.castShadow = true;
+  letters.receiveShadow = true;
+  group.add(letters);
+
+  // Plinth: a long stone slab with a mossy top, sitting in the water.
+  const plinth = new Mesh(new BoxGeometry(width + 2.4, 2.2, 3.2, 24, 2, 3), new MeshLambertMaterial({ color: '#a39d8e' }));
+  plinth.position.y = plinthTop - 1.1;
+  const top = new Mesh(new BoxGeometry(width + 2.0, 0.18, 2.8, 24, 1, 3), new MeshLambertMaterial({ color: '#7f9a56' }));
+  top.position.y = plinthTop - 0.05;
+  group.add(plinth, top);
+
+  // Candi-style pillars with lanterns at both ends.
+  const brick = new MeshLambertMaterial({ color: '#c0603f' });
+  const stone = new MeshLambertMaterial({ color: '#a39d8e' });
+  for (const s of [-1, 1]) {
+    const pillar = new Group();
+    const tiers: [number, number, Material][] = [
+      [1.5, 0.9, stone],
+      [1.2, 1.4, brick],
+      [1.4, 0.3, stone],
+      [1.0, 0.8, brick],
+      [1.15, 0.25, stone],
+      [0.7, 0.6, brick],
+    ];
+    let y = 0;
+    for (const [w, h, m] of tiers) {
+      const b = new Mesh(new BoxGeometry(w, h, w), m);
+      b.position.y = y + h / 2;
+      pillar.add(b);
+      y += h;
+    }
+    const lamp = new Mesh(new SphereGeometry(0.26, 12, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
+    lamp.position.y = y + 0.3;
+    const cap = new Mesh(new ConeGeometry(0.42, 0.5, 4), stone);
+    cap.position.y = y + 0.8;
+    cap.rotation.y = Math.PI / 4;
+    pillar.add(lamp, cap);
+    pillar.position.set(s * (width / 2 + 2.4), -0.3, 0);
+    group.add(pillar);
+  }
+
+  // Wooden plaque with the role, leaning in front of the plinth.
+  const plaqueTex = paint(1024, 128, (p) => {
+    p.fillStyle = '#7a4f2c';
+    p.fillRect(0, 0, 1024, 128);
+    p.fillStyle = 'rgba(0,0,0,0.14)';
+    for (let yy = 0; yy < 128; yy += 32) p.fillRect(0, yy, 1024, 3);
+    p.fillStyle = '#fbefd2';
+    let size = 64;
+    do p.font = `800 ${size--}px system-ui, "Segoe UI", sans-serif`;
+    while (p.measureText(role.toUpperCase()).width > 940);
+    p.textAlign = 'center';
+    p.textBaseline = 'middle';
+    p.fillText(role.toUpperCase(), 512, 68);
+  });
+  const plaque = new Mesh(new BoxGeometry(11, 1.35, 0.14), [wood(), wood(), wood(), wood(), new MeshLambertMaterial({ map: plaqueTex }), wood()]);
+  plaque.position.set(0, plinthTop - 0.55, 1.75);
+  plaque.rotation.x = -0.35;
+  group.add(plaque);
+
+  texturize(group, 1.1, 0.24, 13);
+  shadows(group);
+  letters.receiveShadow = true;
+
+  // Colliders along the slab and around the pillars.
+  const colliders: CircleCollider[] = [];
+  for (let x = -width / 2; x <= width / 2 + 0.01; x += 2.2) colliders.push({ x, z: 0, r: 1.7 });
+  for (const s of [-1, 1]) colliders.push({ x: s * (width / 2 + 2.4), z: 0, r: 1.2 });
+  return { group, colliders, width };
+
+  function wood() {
+    return new MeshLambertMaterial({ color: '#7a4f2c' });
+  }
 }

@@ -4,12 +4,12 @@
  */
 import data from './content/content.json';
 
-// ---------------------------------------------------------------- content types (PRD §6.4)
+// ---------------------------------------------------------------- content types
 
 export type LinkKind = 'live' | 'github' | 'video' | 'other';
 export interface Link { label: string; url: string; kind: LinkKind }
-export interface Experience { id: string; org: string; role: string; location: string; start: string; end?: string; bullets: string[]; tech: string[] }
-export interface Project { id: string; title: string; summary: string; tech: string[]; links: Link[]; featured: boolean; year?: number; image?: string }
+export interface Experience { id: string; org: string; role: string; location: string; start: string; end?: string; bullets: string[]; tech: string[]; buoyColor?: string }
+export interface Project { id: string; title: string; summary: string; tech: string[]; links: Link[]; featured: boolean; year?: number; image?: string; buoyColor?: string }
 export interface Content {
   profile: { fullName: string; name: string; headline: string; role: string; bio: string[]; location: string; easterEggs: string[] };
   education: { school: string; program: string; start: string; end?: string; gpa?: string }[];
@@ -34,7 +34,7 @@ export type ZoneId = 'profile' | 'projects' | 'skills' | 'achievements' | 'caree
 
 export interface Zone { id: ZoneId; label: string; x: number; z: number; r: number }
 
-/** PRD §3.2 map. */
+/** The islands of the map. */
 export const ZONES: readonly Zone[] = [
   { id: 'profile', label: 'About', x: 0, z: -50, r: 11 },
   { id: 'projects', label: 'Project Isles', x: 68, z: -28, r: 13 },
@@ -87,7 +87,22 @@ export interface Marker {
   x: number;
   z: number;
   featured: boolean;
+  /** Buoy paint (float, tower, lantern lens): the section colour unless the item sets "buoyColor". */
+  color: string;
 }
+
+/**
+ * Buoy colour per section. Change a whole section here, or give one project / job its own colour with
+ * "buoyColor": "#rrggbb" in content.json.
+ */
+export const SECTION_COLOR: Record<Section, string> = {
+  profile: '#f2a13a',
+  experience: '#d8432f',
+  projects: '#f6c23a',
+  skills: '#5bb85d',
+  achievements: '#9a63d1',
+  contact: '#2fa8a3',
+};
 
 /** Radius of the buoy collider, and how close the boat must be to interact. */
 export const MARKER_RADIUS = 0.8;
@@ -118,7 +133,7 @@ export function buildMarkers(c: Content): Marker[] {
 
   for (const s of SINGLE) {
     const [p] = ring(zone(s.zone), zone(s.zone).r + 5, 1);
-    markers.push({ key: s.section, section: s.section, title: s.title, zone: s.zone, featured: true, ...p });
+    markers.push({ key: s.section, section: s.section, title: s.title, zone: s.zone, featured: true, color: SECTION_COLOR[s.section], ...p });
   }
 
   // Career: a timeline ring, oldest first.
@@ -126,7 +141,7 @@ export function buildMarkers(c: Content): Marker[] {
   const career = zone('career');
   ring(career, career.r + 7, jobs.length).forEach((p, i) => {
     const j = jobs[i];
-    markers.push({ key: `experience/${j.id}`, section: 'experience', id: j.id, title: j.org, zone: 'career', featured: false, ...p });
+    markers.push({ key: `experience/${j.id}`, section: 'experience', id: j.id, title: j.org, zone: 'career', featured: false, color: j.buoyColor ?? SECTION_COLOR.experience, ...p });
   });
 
   // Projects: featured on the inner ring, the rest on an outer ring.
@@ -135,7 +150,7 @@ export function buildMarkers(c: Content): Marker[] {
   const rest = c.projects.filter((p) => !p.featured);
   const place = (list: Project[], radius: number) =>
     ring(isles, radius, list.length).forEach((p, i) =>
-      markers.push({ key: `projects/${list[i].id}`, section: 'projects', id: list[i].id, title: list[i].title, zone: 'projects', featured: list[i].featured, ...p }),
+      markers.push({ key: `projects/${list[i].id}`, section: 'projects', id: list[i].id, title: list[i].title, zone: 'projects', featured: list[i].featured, color: list[i].buoyColor ?? SECTION_COLOR.projects, ...p }),
     );
   place(featured, isles.r + 7);
   // Ring gap (11) > approach distance (4) + trigger radius (6): arriving at a buoy never prompts its neighbour.
@@ -195,3 +210,153 @@ export function markerFromHash(markers: readonly Marker[], hash: string): Marker
 export function zoneEntry(markers: readonly Marker[], id: ZoneId): Marker | null {
   return markers.find((m) => m.zone === id) ?? null;
 }
+
+// ---------------------------------------------------------------- race around the Mini-games island
+
+export interface Gate {
+  x: number;
+  z: number;
+  /** Heading (forward(h) = (-sin h, -cos h)) the boat should have when crossing. */
+  heading: number;
+}
+
+/** Half the gap between a gate's two flag posts. */
+export const GATE_HALF_WIDTH = 4.5;
+/** How close to a gate's centre counts as passing through it. */
+export const GATE_RADIUS = GATE_HALF_WIDTH + 1;
+/** Give up on a race after this long (s). */
+export const RACE_TIMEOUT = 420;
+
+export type RaceId = 'lap' | 'grand';
+
+/** Short course around the Mini-games island, relative to its centre; the first point is the start/finish gate. */
+const LAP: [number, number][] = [
+  [20, -22],
+  [-2, -32],
+  [-26, -28],
+  [-38, -8],
+  [-30, 14],
+  [-36, 32],
+  [-12, 36],
+  [10, 26],
+  [26, 34],
+  [34, 12],
+  [24, -6],
+];
+
+/** Long course through the middle of the archipelago (world coordinates): past Career, out round Achievements, back. */
+const GRAND: [number, number][] = [
+  [30, 45],
+  [28, 12],
+  [25, -22],
+  [30, -52],
+  [26, -95],
+  [14, -138],
+  [-16, -138],
+  [-26, -95],
+  [-32, -52],
+  [-28, -15],
+  [-30, 30],
+  [-26, 88],
+  [0, 98],
+  [26, 88],
+];
+
+function gates(pts: { x: number; z: number }[]): Gate[] {
+  return pts.map((p, i) => {
+    const prev = pts[(i - 1 + pts.length) % pts.length];
+    const next = pts[(i + 1) % pts.length];
+    return { ...p, heading: Math.atan2(-(next.x - prev.x), -(next.z - prev.z)) };
+  });
+}
+
+export const RACES: Record<RaceId, { name: string; gates: Gate[] }> = {
+  lap: {
+    name: 'Island Lap',
+    gates: gates(LAP.map(([x, z]) => ({ x: zone('games').x + x, z: zone('games').z + z }))),
+  },
+  grand: { name: 'Grand Tour', gates: gates(GRAND.map(([x, z]) => ({ x, z }))) },
+};
+export const RACE_IDS = Object.keys(RACES) as RaceId[];
+
+/** Where fast travel to a race drops the boat: a little behind its start gate, lined up with it. */
+/** Floating race office in front of the Mini-games island (facing the middle of the map). Sail up to it to pick a race. */
+export const RACE_BOARD = (() => {
+  const z = zone('games');
+  const d = Math.hypot(z.x, z.z);
+  const dx = -z.x / d;
+  const dz = -z.z / d;
+  return { x: z.x + dx * (z.r + 5), z: z.z + dz * (z.r + 5), heading: Math.atan2(dx, dz) };
+})();
+
+export function raceStart(id: RaceId = 'lap') {
+  const s = RACES[id].gates[0];
+  const fx = -Math.sin(s.heading);
+  const fz = -Math.cos(s.heading);
+  return { x: s.x - fx * 12, z: s.z - fz * 12, heading: s.heading };
+}
+
+export interface RaceState {
+  phase: 'idle' | 'racing' | 'finished';
+  /** Course being raced (or last raced). */
+  course: RaceId;
+  /** Index of the gate to pass next (0 = finish once every checkpoint is done). */
+  next: number;
+  time: number;
+  best: Record<RaceId, number | null>;
+  /** Time of the last finished race. */
+  result: number | null;
+}
+
+export const createRace = (best: Partial<Record<RaceId, number | null>> = {}): RaceState => ({
+  phase: 'idle',
+  course: 'lap',
+  next: 1,
+  time: 0,
+  best: { lap: best.lap ?? null, grand: best.grand ?? null },
+  result: null,
+});
+
+export type RaceEvent = 'start' | 'gate' | 'finish' | 'timeout' | null;
+
+/** Advances the race for a boat at (x, z). Pure, so the whole lap logic is unit-tested. */
+export function stepRace(r: RaceState, x: number, z: number, dt: number): RaceEvent {
+  const near = (g: Gate) => Math.hypot(g.x - x, g.z - z) < GATE_RADIUS;
+  switch (r.phase) {
+    case 'idle': {
+      const id = RACE_IDS.find((k) => near(RACES[k].gates[0]));
+      if (!id) return null;
+      Object.assign(r, { phase: 'racing', course: id, next: 1, time: 0, result: null });
+      return 'start';
+    }
+    case 'racing': {
+      const g = RACES[r.course].gates;
+      r.time += dt;
+      if (r.time > RACE_TIMEOUT) {
+        Object.assign(r, { phase: 'idle', next: 1, time: 0 });
+        return 'timeout';
+      }
+      if (!near(g[r.next])) return null;
+      if (r.next === 0) {
+        r.phase = 'finished';
+        r.result = r.time;
+        const b = r.best[r.course];
+        r.best[r.course] = b === null ? r.time : Math.min(b, r.time);
+        return 'finish';
+      }
+      r.next = (r.next + 1) % g.length;
+      return 'gate';
+    }
+    case 'finished': {
+      // Ready for another go once the boat has left the start gate.
+      const s = RACES[r.course].gates[0];
+      if (Math.hypot(s.x - x, s.z - z) > GATE_RADIUS * 2.5) r.phase = 'idle';
+      return null;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- sea creatures
+
+/** The kraken's lair in open water, north-east of the Project Isles. */
+export const KRAKEN = { x: 100, z: -92, r: 7 };

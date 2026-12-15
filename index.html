@@ -4,35 +4,46 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>Bagus Wedanta · Sail the Archipelago</title>
-    <meta name="description" content="Sail a Balinese jukung around a 3D archipelago to explore the projects, experience and skills of Bagus Wedanta, front-end and full-stack developer." />
+    <meta name="description" content="Sail a little ship around a 3D archipelago to explore the projects, experience and skills of Bagus Wedanta, product and full-stack engineer." />
     <meta name="theme-color" content="#14506a" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <style>
-      /* Boot screen: inline so it paints before any JavaScript downloads (PRD §5.4, phase 0). */
+      /* Boot screen: inline so it paints before any JavaScript downloads */
       :root { --sea: #14506a; --foam: #f4fbf6; --accent: #f2a13a; }
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--sea); }
       body { font: 500 15px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: var(--foam); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
       canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; touch-action: none;
-        clip-path: circle(0% at 50% 50%); }
-      html.sailing canvas#scene { clip-path: circle(150% at 50% 50%); transition: clip-path 1.4s cubic-bezier(.6, 0, .2, 1), opacity .2s; }
+        opacity: 0; transition: opacity .9s ease-out; }
+      html.loaded canvas#scene { opacity: 1; }
       html.fading canvas#scene { opacity: 0; }
 
-      #boot { position: fixed; inset: 0; z-index: 0; display: grid; place-content: center; justify-items: center; gap: 28px; }
-      .ripple { position: relative; width: 96px; height: 96px; }
-      .ripple span { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--foam); opacity: 0; animation: ripple 2.2s ease-out infinite; }
-      .ripple span:nth-child(2) { animation-delay: 1.1s; }
-      .ripple::after { content: ''; position: absolute; inset: 40px; border-radius: 50%; background: var(--foam); }
-      @keyframes ripple { from { transform: scale(.3); opacity: .9; } to { transform: scale(1.6); opacity: 0; } }
-      #boot.ready .ripple span { animation-duration: 1.4s; }
-      .bar { width: 160px; height: 2px; background: rgba(244, 251, 246, .2); overflow: hidden; border-radius: 2px; }
-      .bar i { display: block; height: 100%; background: var(--foam); transform: scaleX(.05); transform-origin: left; transition: transform .35s ease-out; }
-      #boot-text { margin: 0; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; opacity: .75; min-height: 1.4em; text-align: center; }
-      #boot.ready .bar { display: none; }
-      #boot.ready #boot-text { opacity: 1; font-size: 14px; animation: pulse 1.6s ease-in-out infinite; }
-      @keyframes pulse { 50% { opacity: .55; } }
-      .keys { display: none; gap: 6px; }
-      #boot.ready .keys { display: flex; }
-      .keys kbd { min-width: 30px; padding: 5px 8px; border: 1px solid rgba(244, 251, 246, .5); border-radius: 6px; font: 600 12px system-ui; text-align: center; }
+      /* Boot: just a ring filling up on the sea colour (Bruno-style). Once the scene is ready the 3D view shows through
+         and only the start prompt stays on top; the reveal itself happens in 3D (game.ts). */
+      #boot { position: fixed; inset: 0; z-index: 0; display: grid; place-items: center; background: var(--sea); transition: background .9s; }
+      html.loaded #boot { z-index: 3; background: transparent; pointer-events: none; }
+      html.sailing #boot { opacity: 0; transition: opacity .6s; }
+      .loader { width: 92px; height: 92px; transform: rotate(-90deg); transition: opacity .5s, transform .5s; }
+      .loader circle { fill: none; stroke-width: 3; }
+      .loader .track { stroke: rgba(244, 251, 246, .15); }
+      .loader .fill { stroke: var(--foam); stroke-linecap: round; stroke-dasharray: 276.5; stroke-dashoffset: 262; transition: stroke-dashoffset .35s ease-out; }
+      html.loaded .loader { opacity: 0; transform: rotate(-90deg) scale(1.6); }
+      #boot .bottom { position: absolute; left: 0; right: 0; bottom: max(14vh, env(safe-area-inset-bottom)); display: grid; justify-items: center; gap: 12px; }
+      #boot-text { margin: 0; font: 600 12px system-ui; letter-spacing: .3em; text-transform: uppercase; color: var(--foam); opacity: .7; text-shadow: 0 1px 6px rgba(0, 0, 0, .35); }
+      #boot.ready #boot-text { opacity: 1; font-size: 13px; animation: blink 1.6s ease-in-out infinite; }
+      @keyframes blink { 50% { opacity: .45; } }
+      /* Real keyboard layout: W on top, A S D below. */
+      .keys { display: none; grid-template-columns: repeat(3, 34px); grid-auto-rows: 32px; gap: 5px; }
+      #boot.ready .keys { display: grid; }
+      .keys .kw { grid-column: 2; grid-row: 1; }
+      .keys .ka { grid-column: 1; grid-row: 2; }
+      .keys .ks { grid-column: 2; grid-row: 2; }
+      .keys .kd { grid-column: 3; grid-row: 2; }
+      .keys kbd { display: grid; place-items: center; padding: 0; border-radius: 6px; box-shadow: 0 3px 0 rgba(244, 251, 246, .35); border: 1.5px solid rgba(244, 251, 246, .75); color: var(--foam); font: 700 12px system-ui; text-align: center;
+        background: rgba(10, 40, 52, .25); }
       html.touch-ui .keys { display: none !important; }
       #boot a { color: var(--accent); }
 
@@ -60,7 +71,7 @@
       .touch-btn { width: 68px; height: 68px; border-radius: 50%; border: 2px solid rgba(244, 251, 246, .6); background: rgba(16, 60, 78, .45);
         color: var(--foam); font-size: 26px; touch-action: none; backdrop-filter: blur(4px); }
       .touch-btn.pressed { background: rgba(242, 161, 58, .8); }
-      html.touch-ui #btn-reset { display: block; position: absolute; right: max(16px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top));
+      html.touch-ui #btn-reset { display: block; position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 204px);
         width: 44px; height: 44px; font-size: 20px; }
       @media (min-width: 768px) and (pointer: coarse) { /* tablets: bigger, further from the edge */
         .touch-btn { width: 80px; height: 80px; }
@@ -69,12 +80,50 @@
         .joy-knob { left: 42px; top: 42px; width: 62px; height: 62px; }
       }
       /* Top bar, marker prompt */
-      #topbar { position: absolute; left: max(14px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top)); display: flex; gap: 8px; }
-      #topbar > * { font: 600 13px system-ui; color: var(--foam); background: rgba(16, 60, 78, .6); border: 1px solid rgba(244, 251, 246, .35);
-        border-radius: 999px; padding: 8px 14px; text-decoration: none; cursor: pointer; backdrop-filter: blur(6px); }
-      #topbar kbd { font: 600 11px system-ui; opacity: .7; margin-left: 4px; }
-      html.touch-ui #topbar kbd { display: none; }
-      html.touch-ui .hint { top: max(64px, calc(env(safe-area-inset-top) + 56px)); }
+      /* Game HUD: captain's nameplate (top left), minimap + chunky icon buttons (top right). */
+      #nameplate { position: absolute; left: max(14px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top)); display: flex; align-items: center; gap: 10px;
+        padding: 5px 16px 5px 5px; border-radius: 999px; background: #fff8ea; color: #17394a; box-shadow: 0 4px 0 #17394a, 0 8px 18px rgba(0, 0, 0, .2); border: 2.5px solid #17394a; }
+      #nameplate .avatar { position: relative; width: 52px; height: 52px; padding: 0; border-radius: 50%; border: 3px solid #17394a; background: #ffd23f; cursor: pointer;
+        box-shadow: inset 0 0 0 2.5px #ffd23f; overflow: hidden; transition: transform .15s cubic-bezier(.3, 1.6, .5, 1); }
+      #nameplate .avatar img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; border-radius: 50%; transform: scale(1.35); transform-origin: 50% 30%; }
+      #nameplate .avatar:hover, #nameplate .avatar:focus-visible { transform: scale(1.08) rotate(-3deg); outline: none; }
+      #nameplate .avatar:active { transform: scale(.95); }
+      #nameplate .np-text { display: grid; gap: 3px; }
+      #nameplate b { display: flex; align-items: center; gap: 5px; font: 900 18px/1 system-ui; letter-spacing: .02em; }
+      #nameplate b svg { width: 20px; height: 20px; }
+      #nameplate .np-total { opacity: .55; font-size: 14px; }
+      #nameplate small { font: 700 11px/1 system-ui; opacity: .75; }
+      #nameplate .np-bar { display: block; width: 120px; height: 7px; border-radius: 9px; background: #e3d6b8; overflow: hidden; }
+      #nameplate .np-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #3cc6bf, #1f8f8c); transform: scaleX(0); transform-origin: left; transition: transform .6s cubic-bezier(.3, 1.4, .5, 1); }
+      #nameplate.bump { animation: bump .5s cubic-bezier(.3, 1.8, .5, 1); }
+      @keyframes bump { 40% { transform: scale(1.08) rotate(-2deg); } }
+      #corner { position: absolute; right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); display: grid; justify-items: center; gap: 10px; }
+      #minimap { position: relative; width: 132px; height: 132px; padding: 0; border-radius: 50%; overflow: hidden; cursor: pointer; container-type: size;
+        background: radial-gradient(#3fb2bd, #1d7f97 70%, #17607a); border: 3px solid #17394a; box-shadow: 0 4px 0 #17394a, 0 8px 18px rgba(0, 0, 0, .2), inset 0 0 0 4px #fff8ea; }
+      #minimap svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+      #minimap .map-beach { fill: #f0dca8; stroke: #5bb85d; stroke-width: 3; filter: none; }
+      #minimap .mm-boat { position: absolute; left: 50%; top: 50%; width: 0; height: 0; margin: -7px 0 0 -6px; border: 6px solid transparent; border-bottom: 13px solid #d8432f;
+        border-top: 0; filter: drop-shadow(0 0 2px #fff); transform-origin: 6px 7px; }
+      #minimap .mm-n { position: absolute; top: 5px; left: 50%; transform: translateX(-50%); font: 900 10px system-ui; color: #fff8ea; text-shadow: 0 1px 0 #17394a; }
+      #topbar { display: flex; gap: 8px; }
+      .icon-btn { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 14px; cursor: pointer;
+        background: #fff8ea; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a; transition: transform .08s, box-shadow .08s; }
+      .icon-btn svg { width: 24px; height: 24px; }
+      .icon-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 0 #17394a; }
+      .icon-btn:active { transform: translateY(3px); box-shadow: 0 1px 0 #17394a; }
+      .icon-btn.off { background: #e3d6b8; }
+      .icon-btn kbd { position: absolute; right: -6px; bottom: -6px; padding: 1px 5px; border-radius: 6px; background: #17394a; color: #fff8ea; font: 800 10px system-ui; }
+      html.touch-ui .icon-btn kbd { display: none; }
+      @media (max-width: 640px) {
+        #minimap { width: 96px; height: 96px; }
+        #nameplate .np-bar { width: 84px; }
+        #nameplate b { font-size: 15px; }
+        #nameplate .avatar { width: 44px; height: 44px; }
+        .icon-btn { width: 40px; height: 40px; border-radius: 12px; }
+        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 164px); }
+        html #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); }
+      }
+      html.touch-ui .hint { top: calc(max(14px, env(safe-area-inset-top)) + 150px); }
       #prompt { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); margin: 0; padding: 10px 18px; border-radius: 999px;
         background: rgba(253, 248, 238, .95); color: #17394a; font-weight: 700; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); pointer-events: none !important;
         animation: pop .25s cubic-bezier(.3, 1.6, .5, 1); }
@@ -92,6 +141,16 @@
       #panel .close, #map .close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0;
         background: #17394a; color: #fff; font-size: 16px; cursor: pointer; }
       #panel h2 { margin: 4px 40px 6px 0; font-size: 26px; line-height: 1.15; }
+      #panel .race-card { display: flex; align-items: center; gap: 14px; margin: 14px 0 0; padding: 14px; border-radius: 14px; background: #fff; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a; }
+      #panel .race-card > div { flex: 1; }
+      #panel .race-card h3 { margin: 0 0 4px; font-size: 17px; text-transform: none; letter-spacing: 0; color: #17394a; }
+      #panel .race-card p { margin: 0; }
+      #panel .race-best { margin-top: 6px !important; font: 800 13px system-ui; color: #1f8f8c; }
+      #panel .race-go { flex: none; padding: 10px 14px; border-radius: 12px; border: 2.5px solid #17394a; background: #ffd23f; color: #17394a; font: 900 13px system-ui;
+        cursor: pointer; box-shadow: 0 3px 0 #17394a; transition: transform .12s; }
+      #panel .race-go:hover, #panel .race-go:focus-visible { transform: translateY(-2px); background: #f2a13a; outline: none; }
+      #panel .race-go:active { transform: translateY(2px); box-shadow: 0 1px 0 #17394a; }
+      #panel .portrait { display: block; width: 112px; height: 112px; margin: 0 0 14px; border-radius: 50%; object-fit: cover; object-position: 50% 20%; border: 3px solid #17394a; box-shadow: 0 4px 0 #17394a; background: #ffd23f; }
       #panel h3 { margin: 22px 0 8px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #3d7a8c; }
       #panel p, #panel li { font-size: 15px; line-height: 1.55; }
       #panel ul { padding-left: 18px; }
@@ -113,6 +172,20 @@
 
       /* Map / fast travel */
       #map { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(10, 40, 55, .55); backdrop-filter: blur(3px); }
+      #race { position: absolute; top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; gap: 12px; align-items: baseline;
+        padding: 8px 16px; border-radius: 999px; background: rgba(23, 57, 74, .82); color: #fff; font: 600 13px system-ui; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); }
+      #race b { font: 800 20px ui-monospace, monospace; color: #ffd23f; }
+      #race span { opacity: .85; }
+      #toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); margin: 0; padding: 10px 18px; border-radius: 14px; max-width: 86vw; text-align: center;
+        background: rgba(255, 250, 238, .95); color: #17394a; font: 600 15px system-ui; box-shadow: 0 10px 30px rgba(0, 0, 0, .2); pointer-events: none; }
+      #toast b { color: #d8432f; }
+      .ic { display: inline-block; width: 1.15em; height: 1.15em; vertical-align: -0.22em; flex: none; }
+      .touch-btn .ic { width: 30px; height: 30px; vertical-align: middle; }
+      .touch-btn.small .ic { width: 22px; height: 22px; }
+      .close .ic { width: 16px; height: 16px; vertical-align: middle; }
+      #toast.show { animation: toast-pop .35s cubic-bezier(.2, 1.4, .4, 1); }
+      @keyframes toast-pop { from { transform: translate(-50%, 12px) scale(.9); opacity: 0; } }
+      #race[hidden], #toast[hidden] { display: none; }
       #map[hidden], #panel[hidden], #prompt[hidden] { display: none; }
       .map-card { position: relative; background: #fdf8ee; color: #17394a; border-radius: 22px; padding: 20px; width: min(460px, 94vw); }
       .map-head h2 { margin: 2px 0 14px; font-size: 20px; }
@@ -128,7 +201,7 @@
       #fps { position: absolute; left: 10px; top: 10px; font: 12px ui-monospace, monospace; background: rgba(0,0,0,.4); padding: 3px 6px; border-radius: 4px; }
       @media (prefers-reduced-motion: reduce) {
         html.sailing canvas#scene { transition: none; }
-        .ripple span, #boot.ready #boot-text { animation: none; }
+        #boot *, #boot *::before, #boot *::after { animation: none !important; }
       }
     </style>
   </head>
@@ -137,14 +210,15 @@
     <div id="hud">
       <p class="hint" id="hint">
         <span class="desk"><b>WASD</b> / arrows to sail · <b>Shift</b> boost · <b>R</b> reset</span>
-        <span class="touch">Drag left side to steer · hold ⚡ to boost</span>
+        <span class="touch">Drag left side to steer · hold <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 5 13.5h6L9.5 22 19 9.5h-6.2z" fill="currentColor"/></svg> to boost</span>
       </p>
     </div>
     <div id="boot" role="status" aria-live="polite">
-      <div class="ripple" aria-hidden="true"><span></span><span></span></div>
-      <div class="bar" aria-hidden="true"><i id="boot-fill"></i></div>
+      <svg class="loader" viewBox="0 0 92 92" aria-hidden="true"><circle class="track" cx="46" cy="46" r="44"/><circle class="fill" id="boot-fill" cx="46" cy="46" r="44"/></svg>
+      <div class="bottom">
       <p id="boot-text">Loading the archipelago</p>
-      <div class="keys" aria-hidden="true"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></div>
+      <div class="keys" aria-hidden="true"><kbd class="kw">W</kbd><kbd class="ka">A</kbd><kbd class="ks">S</kbd><kbd class="kd">D</kbd></div>
+      </div>
       <noscript><p>This experience needs JavaScript. Visit <a href="https://baguswedanta.com">baguswedanta.com</a>.</p></noscript>
     </div>
     <script type="module" src="/src/main.ts"></script>

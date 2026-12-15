@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   BOAT,
   blobRadius,
+  boatVelocity,
+  isOverboard,
+  shoveBoat,
   collideBoat,
   createBoat,
   FIXED_DT,
@@ -159,5 +162,20 @@ describe('wrapAngle', () => {
     expect(wrapAngle(3 * Math.PI)).toBeCloseTo(-Math.PI);
     expect(wrapAngle(-Math.PI / 2)).toBeCloseTo(-Math.PI / 2);
     expect(wrapAngle(2 * Math.PI + 0.5)).toBeCloseTo(0.5);
+  });
+});
+
+describe('overboard and shove', () => {
+  it('is overboard only past the world radius', () => {
+    expect(isOverboard(createBoat(100, 0), 160)).toBe(false);
+    expect(isOverboard(createBoat(120, 120), 160)).toBe(true);
+  });
+
+  it('shove sets the world velocity regardless of heading', () => {
+    const b = createBoat(0, 0, 1.1);
+    shoveBoat(b, 0, 1, 9);
+    const v = boatVelocity(b);
+    expect(v.x).toBeCloseTo(0);
+    expect(v.z).toBeCloseTo(9);
   });
 });

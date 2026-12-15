@@ -152,6 +152,8 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
     uFogNear: { value: fog.near },
     uFogFar: { value: fog.far },
     uSunDir: { value: SUN_DIR.clone() },
+    /** Intro reveal: (centre x, centre z, radius). Shallows and shore foam only exist inside it. */
+    uReveal: { value: new Vector3(0, 0, 1e5) },
   };
   const mat = new ShaderMaterial({
     uniforms,
@@ -189,6 +191,7 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
       uniform float uExtent;
       uniform vec3 uDeep, uMid, uShallow, uSand, uFoam, uSky, uFog, uSunDir;
       uniform float uFogNear, uFogFar;
+      uniform vec3 uReveal;
       varying vec3 vWorld;
       varying vec3 vNormalW;
       varying float vDepth;
@@ -206,6 +209,9 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
         vec2 p = vWorld.xz;
         float t = uTime;
         float sd = texture2D(uShore, p / (2.0 * uExtent) + 0.5).r * ${SHORE_RANGE.toFixed(1)};
+        // Land not revealed yet: open water there (no shallows, no foam).
+        float inside = 1.0 - smoothstep(uReveal.z - 6.0, uReveal.z + 2.0, distance(p, uReveal.xy));
+        sd = mix(${SHORE_RANGE.toFixed(1)}, sd, inside);
 
         // Wind ripples: two scrolling noise layers bend the normal (cheap finite differences).
         vec2 q1 = p * 0.33 + vec2(t * 0.22, t * 0.1);

@@ -1,20 +1,26 @@
 import {
+  AdditiveBlending,
   Color,
-  ConeGeometry,
-  CylinderGeometry,
+  DoubleSide,
+  Mesh,
+  MeshBasicMaterial,
+  RingGeometry,
   DirectionalLight,
   Fog,
   Group,
   HemisphereLight,
   InstancedMesh,
+  LatheGeometry,
+  BufferGeometry,
+  ConeGeometry,
+  CylinderGeometry,
+  TorusGeometry,
+  Vector2,
   MathUtils,
-  Mesh,
-  MeshBasicMaterial,
   MeshLambertMaterial,
   Object3D,
   PCFSoftShadowMap,
   PerspectiveCamera,
-  PlaneGeometry,
   Scene,
   Sprite,
   SpriteMaterial,
@@ -24,12 +30,23 @@ import {
   CanvasTexture,
   Float32BufferAttribute,
 } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Soundtrack } from './audio';
+import { drawFlag, flagIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
+import { createArrow, createDolphins, createKraken, createRaceBoard, createRaceCourse } from './fun';
 import { detectTouchUI, Input } from './input';
 import {
   approachPoint,
   buildMarkers,
   content,
+  createRace,
+  KRAKEN,
+  RACE_BOARD,
+  TRIGGER_RADIUS,
+  RACE_IDS,
+  RACES,
+  raceStart,
+  stepRace,
   ISLAND_SHAPES,
   MARKER_RADIUS,
   markerFromHash,
@@ -40,24 +57,16 @@ import {
   zoneEntry,
   ZONES,
   type Marker,
-  type Section,
   type ZoneId,
 } from './layout';
-import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, stepBoat, type BlobCollider, type CircleCollider } from './sim';
+import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider } from './sim';
 import { UI } from './ui';
 import { buildShoreField, createWater, damping, SUN_DIR, waveSample, type WaveSample } from './water';
-import { buildWorld, createBlobShadow, createJukung, createWake, wind } from './world';
+import { buildWorld, createBlobShadow, createMonument, createShip, texturize, createWake, wind } from './world';
 
+const NO_CONTROLS = { throttle: 0, steer: 0, boost: false };
 const FOG = { color: '#b9e2e2', near: 80, far: 215 };
 
-const SECTION_COLOR: Record<Section, string> = {
-  profile: '#f2a13a',
-  experience: '#d8432f',
-  projects: '#f6d743',
-  skills: '#5bb85d',
-  achievements: '#b678e0',
-  contact: '#ffffff',
-};
 
 function scatterRocks(count: number, avoid: readonly { x: number; z: number }[]): CircleCollider[] {
   const rand = rng(17);
@@ -71,6 +80,8 @@ function scatterRocks(count: number, avoid: readonly { x: number; z: number }[])
     const z = Math.sin(a) * d;
     const clear =
       Math.hypot(x - SPAWN.x, z - SPAWN.z) > 18 &&
+      Math.hypot(x - KRAKEN.x, z - KRAKEN.z) > 24 &&
+      Math.hypot(x - RACE_BOARD.x, z - RACE_BOARD.z) > 14 &&
       ZONES.every((i) => Math.hypot(x - i.x, z - i.z) > i.r + r + 9) &&
       avoid.every((m) => Math.hypot(x - m.x, z - m.z) > r + 9) &&
       rocks.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + r + 6);
@@ -80,63 +91,107 @@ function scatterRocks(count: number, avoid: readonly { x: number; z: number }[])
 }
 
 /** One buoy per marker: striped body + coloured cap, two instanced meshes that bob on the waves. */
+/**
+ * Content markers as real navigation light buoys: a round float (antifouling below the waterline, a white
+ * reflective band), a steel lattice tower and a lantern on top. Float, tower and lens take the marker's colour
+ * (Marker.color: the section colour, or a per-item "buoyColor" from content.json). Five instanced draw calls.
+ */
 function createBuoys(markers: readonly Marker[]) {
   const n = markers.length;
-  const bodyGeo = new CylinderGeometry(0.55, 0.8, 1.6, 10);
-  const cols: number[] = [];
-  const white = new Color('#f4efe6');
-  const red = new Color('#d8432f');
-  const p = bodyGeo.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const c = p.getY(i) > 0.1 && p.getY(i) < 0.5 ? red : white;
-    cols.push(c.r, c.g, c.b);
+  const white = new Color('#ffffff');
+  const dark = new Color('#4a3a36');
+  // Float.
+  const floatGeo = new LatheGeometry(
+    [[0, -0.55], [0.55, -0.5], [0.8, -0.3], [0.86, 0], [0.84, 0.2], [0.62, 0.36], [0.3, 0.42], [0, 0.43]].map(([x, y]) => new Vector2(x, y)),
+    28,
+  );
+  const fc: number[] = [];
+  const fp = floatGeo.attributes.position;
+  for (let i = 0; i < fp.count; i++) {
+    const c = fp.getY(i) < -0.12 ? dark : white;
+    fc.push(c.r, c.g, c.b);
   }
-  bodyGeo.setAttribute('color', new Float32BufferAttribute(cols, 3));
-  const body = new InstancedMesh(bodyGeo, new MeshLambertMaterial({ vertexColors: true, flatShading: true }), n);
-  const top = new InstancedMesh(new ConeGeometry(0.6, 1.1, 8), new MeshLambertMaterial({ flatShading: true }), n);
-  body.castShadow = top.castShadow = true;
+  floatGeo.setAttribute('color', new Float32BufferAttribute(fc, 3));
+  floatGeo.computeVertexNormals();
+  // Reflective band round the float.
+  const bandGeo = new CylinderGeometry(0.875, 0.875, 0.14, 28, 1, true).translate(0, 0.08, 0);
+  // Lattice tower: four legs, two rings and a small platform, merged.
+  const parts: BufferGeometry[] = [];
+  const legs = 4;
+  for (let k = 0; k < legs; k++) {
+    const a = (k / legs) * Math.PI * 2 + Math.PI / 4;
+    const b0 = new Vector3(Math.cos(a) * 0.5, 0.36, Math.sin(a) * 0.5);
+    const b1 = new Vector3(Math.cos(a) * 0.2, 2.15, Math.sin(a) * 0.2);
+    const len = b0.distanceTo(b1);
+    const leg = new CylinderGeometry(0.045, 0.055, len, 6);
+    const o = new Object3D();
+    o.position.copy(b0).add(b1).multiplyScalar(0.5);
+    o.lookAt(b1);
+    o.rotateX(Math.PI / 2);
+    o.updateMatrix();
+    leg.applyMatrix4(o.matrix);
+    parts.push(leg);
+    // Diagonal brace to the next leg.
+    const a2 = ((k + 1) / legs) * Math.PI * 2 + Math.PI / 4;
+    const c0 = new Vector3(Math.cos(a) * 0.42, 0.7, Math.sin(a) * 0.42);
+    const c1 = new Vector3(Math.cos(a2) * 0.3, 1.5, Math.sin(a2) * 0.3);
+    const brace = new CylinderGeometry(0.025, 0.025, c0.distanceTo(c1), 5);
+    o.position.copy(c0).add(c1).multiplyScalar(0.5);
+    o.lookAt(c1);
+    o.rotateX(Math.PI / 2);
+    o.updateMatrix();
+    brace.applyMatrix4(o.matrix);
+    parts.push(brace);
+  }
+  for (const [y, r] of [[1.0, 0.39], [1.75, 0.27]] as const) parts.push(new TorusGeometry(r, 0.035, 5, 20).rotateX(Math.PI / 2).translate(0, y, 0));
+  parts.push(new CylinderGeometry(0.34, 0.34, 0.07, 16).translate(0, 2.18, 0));
+  const towerGeo = mergeGeometries(parts.map((g) => g.toNonIndexed()))!;
+  // Lantern housing (dark) and the coloured lens that glows a little.
+  const lanternGeo = mergeGeometries([
+    new CylinderGeometry(0.15, 0.17, 0.16, 12).translate(0, 2.3, 0).toNonIndexed(),
+    new CylinderGeometry(0.03, 0.03, 0.26, 6).translate(0.1, 2.5, 0).toNonIndexed(),
+    new ConeGeometry(0.2, 0.18, 12).translate(0, 2.73, 0).toNonIndexed(),
+  ])!;
+  const lensGeo = new CylinderGeometry(0.13, 0.13, 0.26, 12).translate(0, 2.51, 0);
+
+  const floatM = new InstancedMesh(floatGeo, new MeshLambertMaterial({ vertexColors: true }), n);
+  const band = new InstancedMesh(bandGeo, new MeshLambertMaterial({ color: '#fbf7ee', side: DoubleSide }), n);
+  const tower = new InstancedMesh(towerGeo, new MeshLambertMaterial({ color: '#ffffff' }), n);
+  const lantern = new InstancedMesh(lanternGeo, new MeshLambertMaterial({ color: '#2f3438' }), n);
+  const lens = new InstancedMesh(lensGeo, new MeshLambertMaterial({ color: '#ffffff', emissive: '#6a5a40' }), n);
   const color = new Color();
-  markers.forEach((m, i) => top.setColorAt(i, color.set(SECTION_COLOR[m.section])));
+  markers.forEach((m, i) => {
+    color.set(m.color);
+    floatM.setColorAt(i, color);
+    tower.setColorAt(i, color);
+    lens.setColorAt(i, color);
+  });
+  const meshes = [floatM, band, tower, lantern, lens];
+  for (const mesh of meshes) mesh.castShadow = true;
   const group = new Group();
-  group.add(body, top);
+  group.add(...meshes);
+  texturize(group, 2.2, 0.22, 4);
   const o = new Object3D();
-  const up = new Vector3();
   return {
     group,
     update(sample: (x: number, z: number) => WaveSample, t: number) {
       markers.forEach((m, i) => {
         const s = m.featured ? 1.25 : 1;
         const w = sample(m.x, m.z);
-        o.position.set(m.x, w.h + 0.25, m.z);
-        o.rotation.set(-w.sz * 0.8 + Math.sin(t * 1.3 + i) * 0.04, 0, w.sx * 0.8);
+        o.position.set(m.x, w.h + 0.22, m.z);
+        o.rotation.set(-w.sz * 0.8 + Math.sin(t * 1.3 + i) * 0.05, i * 0.7, w.sx * 0.8 + Math.cos(t * 1.1 + i) * 0.04, 'XZY');
         o.scale.setScalar(s);
         o.updateMatrix();
-        body.setMatrixAt(i, o.matrix);
-        up.set(0, 1.3 * s, 0).applyEuler(o.rotation);
-        o.position.add(up);
-        o.updateMatrix();
-        top.setMatrixAt(i, o.matrix);
+        for (const mesh of meshes) mesh.setMatrixAt(i, o.matrix);
       });
-      body.instanceMatrix.needsUpdate = true;
-      top.instanceMatrix.needsUpdate = true;
+      for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
     },
   };
 }
 
 /** Text lying on the water (placeholder until the 3D letters of the M3 reveal). */
-function createFloorText(text: string, width: number) {
-  const tex = labelTexture(text);
-  const mesh = new Mesh(
-    new PlaneGeometry(width, width / (tex.image.width / tex.image.height)),
-    new MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }),
-  );
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = 1.0; // above the highest crest
-  return mesh;
-}
-
-function createLabel(text: string, scale = 1) {
-  const map = labelTexture(text);
+function createLabel(text: string, scale = 1, flag = false) {
+  const map = labelTexture(text, flag);
   const s = new Sprite(new SpriteMaterial({ map, depthWrite: false }));
   const aspect = map.image.width / map.image.height;
   s.scale.set(4 * aspect * scale, 4 * scale, 1);
@@ -145,12 +200,14 @@ function createLabel(text: string, scale = 1) {
 
 const LABEL_FONT = '700 64px system-ui, sans-serif';
 
-function labelTexture(text: string) {
+function labelTexture(text: string, flag = false) {
   const c = document.createElement('canvas');
   const measure = c.getContext('2d')!;
   measure.font = LABEL_FONT;
+  const icon = flag ? 84 : 0; // room for a hand-drawn checkered flag before the text
   // Canvas width follows the text so long titles are not clipped (power of two keeps mipmaps happy).
-  c.width = Math.max(512, 2 ** Math.ceil(Math.log2(measure.measureText(text).width + 48)));
+  const tw = measure.measureText(text).width;
+  c.width = Math.max(512, 2 ** Math.ceil(Math.log2(tw + icon + 48)));
   c.height = 128;
   const ctx = c.getContext('2d')!;
   ctx.font = LABEL_FONT;
@@ -158,9 +215,11 @@ function labelTexture(text: string) {
   ctx.textBaseline = 'middle';
   ctx.lineWidth = 12;
   ctx.strokeStyle = 'rgba(16, 60, 78, 0.85)';
-  ctx.strokeText(text, c.width / 2, 64);
+  const cx = c.width / 2 + icon / 2;
+  ctx.strokeText(text, cx, 64);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(text, c.width / 2, 64);
+  ctx.fillText(text, cx, 64);
+  if (flag) drawFlag(ctx, cx - tw / 2 - icon, 24, 80);
   const tex = new CanvasTexture(c);
   tex.colorSpace = SRGBColorSpace;
   return tex;
@@ -202,11 +261,30 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   // World
   const markers = buildMarkers(content);
   const islandColliders: BlobCollider[] = ZONES.map((z) => ({ x: z.x, z: z.z, radii: ISLAND_SHAPES[z.id] }));
-  const rocks = scatterRocks(34, markers);
+  // Keep the race line clear: gates and the midpoints between them.
+  const raceLine = RACE_IDS.flatMap((id) =>
+    RACES[id].gates.flatMap((g, i, all) => {
+      const n = all[(i + 1) % all.length];
+      return [g, { x: (g.x + n.x) / 2, z: (g.z + n.z) / 2 }];
+    }),
+  );
+  const rocks = scatterRocks(34, [...markers, ...raceLine]);
   const buoyColliders = markers.map((m) => ({ x: m.x, z: m.z, r: MARKER_RADIUS * (m.featured ? 1.25 : 1) }));
-  const colliders = [...islandColliders, ...rocks, ...buoyColliders];
+  // Name monument in the sea just ahead of the spawn.
+  const monument = createMonument('WEDANTA', content.profile.role);
+  monument.group.position.set(SPAWN.x, 0, SPAWN.z - 17);
+  const monumentColliders = monument.colliders.map((c) => ({ ...c, x: c.x + SPAWN.x, z: c.z + SPAWN.z - 17 }));
+  const kraken = createKraken();
+  scene.add(kraken.group);
+  const raceBoard = createRaceBoard();
+  scene.add(raceBoard.group);
+  const raceBoardLabel = createLabel('Races', 1, true);
+  raceBoardLabel.position.set(RACE_BOARD.x, 6, RACE_BOARD.z);
+  raceBoardLabel.visible = false;
+  scene.add(raceBoardLabel);
+  const colliders = [...islandColliders, ...rocks, ...buoyColliders, ...monumentColliders, ...kraken.colliders, { x: RACE_BOARD.x, z: RACE_BOARD.z, r: 2.2 }];
 
-  const field = buildShoreField(islandColliders, rocks, WORLD_RADIUS + 40);
+  const field = buildShoreField(islandColliders, [...rocks, ...monumentColliders.map((c) => ({ ...c, r: c.r * 0.5 }))], WORLD_RADIUS + 40);
   const water = createWater(field, FOG);
   scene.add(water.mesh);
   onProgress(0.72);
@@ -224,24 +302,41 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     scene.add(label);
     return label;
   });
-  ZONES.forEach((z) => {
+  const zoneLabels = ZONES.map((z) => {
     const label = createLabel(z.label, 0.9);
     label.position.set(z.x, world.peaks[z.id] + 6.5, z.z);
     scene.add(label);
+    return label;
   });
-  const title = createFloorText('BAGUS WEDANTA', 30);
-  title.position.x = SPAWN.x;
-  title.position.z = SPAWN.z - 13;
-  scene.add(title);
+  scene.add(monument.group);
   onProgress(0.85);
 
   const boat = createBoat(SPAWN.x, SPAWN.z, SPAWN.heading);
-  const jukung = createJukung();
-  scene.add(jukung.root);
+  const ship = createShip();
+  scene.add(ship.root);
   const boatShadow = createBlobShadow();
   scene.add(boatShadow);
-  const wake = createWake(170);
+  const wake = createWake(260);
   scene.add(wake.mesh);
+
+  // Race around the Mini-games island, a guide arrow, and dolphins that sometimes swim along.
+  const courses = RACE_IDS.map((id) => createRaceCourse(id, RACES[id].gates));
+  for (const c of courses) scene.add(c.group);
+  // Signs over each start gate, so a visitor who sails by knows what it is.
+  const startSigns = RACE_IDS.map((id) => {
+    const g = RACES[id].gates[0];
+    const sign = createLabel(RACES[id].name, 1.1, true);
+    sign.position.set(g.x, 6.2, g.z);
+    scene.add(sign);
+    return { sign, g };
+  });
+  const arrow = createArrow();
+  scene.add(arrow.group);
+  const loadBest = (id: string) => {
+    const v = Number(localStorage.getItem(`raceBest:${id}`) ?? (id === 'lap' ? localStorage.getItem('raceBest') : null));
+    return v > 0 ? v : null;
+  };
+  const race = createRace({ lap: loadBest('lap'), grand: loadBest('grand') });
 
   /** Sea surface (height + slope) at a point, with the same calming near land as the shader. */
   const ws: WaveSample = { h: 0, sx: 0, sz: 0 };
@@ -255,8 +350,30 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   const input = new Input(hud);
   const sound = new Soundtrack();
+  const dolphins = createDolphins({
+    splash: (x, z) => foamBurst(x, z, 6, 1.6, 0.6),
+    leap: () => sound.splash(),
+  });
+  scene.add(dolphins.group);
+
+  const raceHud = hud.appendChild(Object.assign(document.createElement('div'), { id: 'race', hidden: true }));
+  raceHud.setAttribute('aria-live', 'off');
+  const toastEl = hud.appendChild(Object.assign(document.createElement('p'), { id: 'toast', hidden: true }));
+  toastEl.setAttribute('role', 'status');
+  let toastTimer = 0;
+  const toast = (html: string, seconds = 2.6) => {
+    toastEl.innerHTML = html;
+    toastEl.hidden = false;
+    toastEl.classList.remove('show');
+    void toastEl.offsetWidth; // restart the pop animation
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => (toastEl.hidden = true), seconds * 1000);
+  };
+  const fmt = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
   let hop = 0;
   let near: Marker | null = null;
+  let nearBoard = false;
   let running = false;
 
   /** Moves the boat instantly (behind a short fade) and snaps the camera. */
@@ -277,17 +394,32 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   };
 
   const ui = new UI(hud, {
+    total: markers.length,
+    onOpenProfile: () => {
+      const m = markers.find((k) => k.key === 'profile');
+      if (m && ui.openKey !== m.key) openPanel(m);
+    },
     onClosePanel: () => closePanel(),
     onTravel: (id: ZoneId) => {
+      if (id === 'games') {
+        // In front of the race office, facing it.
+        const h = RACE_BOARD.heading;
+        return teleport(RACE_BOARD.x - Math.sin(h) * 9, RACE_BOARD.z - Math.cos(h) * 9, h + Math.PI);
+      }
       const m = zoneEntry(markers, id);
       if (m) return travelTo(m);
       const z = ZONES.find((zz) => zz.id === id)!; // zone without markers yet (mini-games)
       const d = Math.hypot(z.x, z.z) || 1;
       teleport(z.x - (z.x / d) * (z.r + 8), z.z - (z.z / d) * (z.r + 8), Math.atan2(-z.x / d, -z.z / d));
     },
+    onRace: (id) => {
+      closePanel();
+      const s = raceStart(id);
+      teleport(s.x, s.z, s.heading);
+    },
     onMapToggle: (open) => {
       input.enabled = running && !open && !ui.openKey;
-      if (open) ui.setBoatOnMap(boat.x, boat.z);
+      if (open) ui.setBoatOnMap(boat.x, boat.z, boat.heading);
     },
   });
 
@@ -295,8 +427,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const soundBtn = document.createElement('button');
   soundBtn.type = 'button';
   soundBtn.id = 'btn-sound';
+  soundBtn.className = 'icon-btn';
   const renderSound = () => {
-    soundBtn.textContent = sound.muted ? '♪ Off' : '♪ On';
+    soundBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12" fill="none" stroke="#17394a" stroke-width="2.2" stroke-linejoin="round"/><circle cx="6.5" cy="17.5" r="3" fill="#f2a13a" stroke="#17394a" stroke-width="2"/><circle cx="17.5" cy="15" r="3" fill="#f2a13a" stroke="#17394a" stroke-width="2"/>${sound.muted ? '<path d="M3 3l18 18" stroke="#d8432f" stroke-width="2.6" stroke-linecap="round"/>' : ''}</svg>`;
+    soundBtn.classList.toggle('off', sound.muted);
     soundBtn.setAttribute('aria-pressed', String(!sound.muted));
     soundBtn.title = sound.muted ? 'Turn music on' : 'Turn music off';
   };
@@ -307,36 +441,54 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     soundBtn.blur();
   });
   renderSound();
-  hud.querySelector('#topbar')?.append(soundBtn);
+  hud.querySelector('#btn-classic')?.before(soundBtn);
 
   // Panel open/close keeps the URL hash in sync (#projects/kawal), so links are shareable and Back closes it.
+  // Only history entries pushed by this page load are ever stepped back over, and Back/Forward never moves the
+  // ship: an old "#marker" entry (from before a reload, or from a deep link) must not teleport it.
+  const sid = Math.random().toString(36).slice(2);
+  const clearHash = () => {
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  };
   const openPanel = (m: Marker, pushHistory = true) => {
+    const wasOpen = !!ui.openKey;
     ui.openPanel(m);
     sound.chime();
     input.enabled = false;
-    if (pushHistory && location.hash !== `#${m.key}`) history.pushState({ panel: m.key }, '', `#${m.key}`);
+    if (!pushHistory || location.hash === `#${m.key}`) return;
+    if (wasOpen && history.state?.sid === sid) history.replaceState({ panel: m.key, sid }, '', `#${m.key}`);
+    else history.pushState({ panel: m.key, sid }, '', `#${m.key}`);
   };
   const closePanel = () => {
     if (!ui.openKey) return;
+    const key = ui.openKey;
     ui.closePanel();
     input.enabled = running && !ui.mapOpen;
-    if (history.state?.panel) history.back();
-    else if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+    if (history.state?.sid === sid && history.state.panel === key) history.back();
+    else clearHash();
   };
   addEventListener('popstate', () => {
-    const m = markerFromHash(markers, location.hash);
-    if (m) {
-      travelTo(m);
-      openPanel(m, false);
-    } else if (ui.openKey) {
+    // Back (or Forward) only closes an open panel; it never travels.
+    if (ui.openKey) {
       ui.closePanel();
       input.enabled = running && !ui.mapOpen;
     }
+    if (markerFromHash(markers, location.hash)) clearHash();
   });
 
-  input.onReset = () => teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
+  /** 0 = afloat; counts up while the boat sinks past the edge of the map. */
+  let sinking = 0;
+  input.onReset = () => {
+    sinking = 0;
+    teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
+  };
   input.onAction = () => {
-    if (near) openPanel(near);
+    if (ui.openKey || ui.mapOpen) return; // the touch anchor button stays on screen while a panel is open
+    if (nearBoard && !near) {
+      ui.openRaces(race.best);
+      sound.chime();
+      input.enabled = false;
+    } else if (near) openPanel(near);
     else if (hop <= 0) {
       hop = 1; // a little jump when there is nothing to open
       sound.splash();
@@ -347,7 +499,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const deepLink = markerFromHash(markers, location.hash);
   if (deepLink) travelTo(deepLink);
   let zoom = 1;
-  let introZoom = 0.42; // starts close above the jukung, then eases out (a taste of the M3 reveal)
+  let introZoom = 0.42; // starts close above the ship, then eases out (a taste of the M3 reveal)
   let shake = 0;
 
   addEventListener(
@@ -369,6 +521,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   resize();
 
   const debug = new URLSearchParams(location.search).has('debug');
+  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins }); // lets testers move the boat from the console
   const fpsEl = debug ? hud.appendChild(Object.assign(document.createElement('div'), { id: 'fps' })) : null;
   let frames = 0;
   let fpsTime = 0;
@@ -380,6 +533,106 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let pitch = 0;
   let wakeClock = 0;
   let lastSpeed = -1;
+  let whirlClock = 0;
+
+  // ---------------------------------------------------------------- intro reveal (Bruno-style)
+  // Before the start only the small ship inside a glowing ring is visible on the sea. On start the ship grows,
+  // the ring sweeps outwards over the water and everything pops up (with a little overshoot) as it passes.
+  const revealCenter = new Vector3(boat.x, 0, boat.z);
+  let revealT = -1; // seconds since start; -1 = waiting
+  let revealR = 0; // current radius of the ring
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const popEase = (p: number) => {
+    if (p <= 0) return 0;
+    if (p >= 1) return 1;
+    const c = 2.2;
+    return 1 + (c + 1) * (p - 1) ** 3 + c * (p - 1) ** 2; // easeOutBack
+  };
+  type Pop = (r: number) => boolean; // returns true once fully shown
+  let pops: Pop[] = [];
+  const wp = new Vector3();
+  const addPops = (root: Object3D) => {
+    root.updateMatrixWorld(true);
+    for (const child of root.children) {
+      if (child instanceof InstancedMesh) {
+        const arr = child.instanceMatrix.array as Float32Array;
+        const base = arr.slice();
+        const n = child.count;
+        const d = new Float32Array(n);
+        for (let i = 0; i < n; i++) {
+          wp.set(base[i * 16 + 12], base[i * 16 + 13], base[i * 16 + 14]).applyMatrix4(child.matrixWorld);
+          d[i] = Math.hypot(wp.x - revealCenter.x, wp.z - revealCenter.z);
+        }
+        pops.push((r) => {
+          let done = true;
+          for (let i = 0; i < n; i++) {
+            const k = popEase((r - d[i]) / 9);
+            if (k < 1) done = false;
+            const o = i * 16;
+            for (const j of [0, 1, 2, 4, 5, 6, 8, 9, 10]) arr[o + j] = base[o + j] * Math.max(k, 1e-4);
+          }
+          child.instanceMatrix.needsUpdate = true;
+          return done;
+        });
+      } else {
+        const s0 = child.scale.clone();
+        child.getWorldPosition(wp);
+        const d = Math.hypot(wp.x - revealCenter.x, wp.z - revealCenter.z);
+        pops.push((r) => {
+          const k = popEase((r - d) / 9);
+          child.visible = k > 0;
+          child.scale.copy(s0).multiplyScalar(Math.max(k, 1e-4));
+          return k >= 1;
+        });
+      }
+    }
+  };
+  addPops(world.group);
+  addPops(monument.group);
+  const labelRoot = { children: zoneLabels, updateMatrixWorld() {} } as unknown as Object3D;
+  addPops(labelRoot);
+  const revealed = (x: number, z: number) => revealT < 0 ? false : Math.hypot(x - revealCenter.x, z - revealCenter.z) < revealR;
+  const lateGroups = [buoys.group, ...courses.map((c) => c.group), kraken.group];
+
+  const revealRing = new Mesh(
+    new RingGeometry(0.96, 1, 160).rotateX(-Math.PI / 2),
+    new MeshBasicMaterial({ color: '#fff6dc', transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+  );
+  const revealGlow = new Mesh(
+    new RingGeometry(0.9, 1.0, 160).rotateX(-Math.PI / 2),
+    new MeshBasicMaterial({ color: '#7fe8e0', transparent: true, opacity: 0.12, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+  );
+  revealRing.renderOrder = revealGlow.renderOrder = 5;
+  scene.add(revealGlow, revealRing);
+
+  const applyReveal = (r: number) => {
+    revealR = r;
+    water.uniforms.uReveal.value.set(revealCenter.x, revealCenter.z, r > 400 ? 1e5 : r);
+    pops = pops.filter((p) => !p(r));
+    for (const g of lateGroups) g.visible = r > 30;
+  };
+
+  const updateReveal = (dt: number) => {
+    if (revealT >= 0) revealT += dt;
+    const t = revealT;
+    // Ship: small and bobbing while waiting, then grows with a bounce.
+    const grow = t < 0 ? 0 : popEase(Math.min(1, t / 0.9));
+    ship.root.scale.setScalar(0.38 + 0.62 * grow);
+    // Ring radius: hugs the ship while waiting (breathing a little), then accelerates outwards.
+    const waitR = 4.2 + Math.sin(time * 2.2) * 0.25;
+    const r = t < 0 ? 0 : reduceMotion ? 999 : Math.max(0, t - 0.35) ** 2 * 34;
+    if (pops.length || r < 400) applyReveal(r);
+    const ringR = Math.max(waitR, r);
+    const y = sea(revealCenter.x, revealCenter.z).h + 0.25;
+    for (const m of [revealRing, revealGlow]) {
+      m.position.set(revealCenter.x, y, revealCenter.z);
+      m.scale.setScalar(m === revealGlow ? ringR * 1.02 : ringR);
+    }
+    const fade = t < 0 ? 1 : 1 - MathUtils.smoothstep(r, 40, 150);
+    (revealRing.material as MeshBasicMaterial).opacity = 0.9 * fade;
+    (revealGlow.material as MeshBasicMaterial).opacity = 0.12 * fade;
+    revealRing.visible = revealGlow.visible = fade > 0.01;
+  };
 
   const foamBurst = (x: number, z: number, n: number, speed: number, alpha: number) => {
     for (let i = 0; i < n; i++) {
@@ -393,8 +646,15 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     acc += dt;
     let impact = 0;
     while (acc >= FIXED_DT) {
-      stepBoat(boat, input.controls(boat.heading), FIXED_DT);
-      impact = Math.max(impact, collideBoat(boat, colliders, WORLD_RADIUS));
+      stepBoat(boat, sinking ? NO_CONTROLS : input.controls(boat.heading), FIXED_DT);
+      impact = Math.max(impact, collideBoat(boat, colliders, Infinity));
+      if (ui.openKey) {
+        // Anchored while a panel is open: the ship eases to a stop instead of drifting away from what you opened.
+        const k = Math.exp(-5 * FIXED_DT);
+        boat.u *= k;
+        boat.w *= k;
+        boat.angVel *= k;
+      }
       acc -= FIXED_DT;
     }
     const fx = -Math.sin(boat.heading);
@@ -408,6 +668,80 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       if (input.isTouchUI() && impact > 5) navigator.vibrate?.(25);
     }
 
+    // Past the edge of the map: the sea swallows the boat, then it is back at the start.
+    if (!sinking && running && isOverboard(boat, WORLD_RADIUS)) {
+      sinking = 0.001;
+      sound.bump(0.8);
+      foamBurst(boat.x, boat.z, 16, 2.6, 0.9);
+      toast(`${waveIcon} Too far out. The sea pulled you under!`, 3);
+      if (race.phase === 'racing') Object.assign(race, { phase: 'idle', next: 1, time: 0 });
+    }
+    if (sinking) {
+      sinking += dt;
+      boat.u *= 1 - Math.min(1, dt * 1.5);
+      boat.w *= 1 - Math.min(1, dt * 1.5);
+      if (Math.random() < 0.3) foamBurst(boat.x + (Math.random() - 0.5) * 2, boat.z + (Math.random() - 0.5) * 2, 3, 0.8, 0.6);
+      if (sinking > 2.4) {
+        sinking = 0;
+        teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
+      }
+    }
+
+    // Race: gates in order around the Mini-games island.
+    const ev = running && !sinking ? stepRace(race, boat.x, boat.z, dt) : null;
+    if (ev === 'start') {
+      sound.chime();
+      toast(`${flagIcon} ${RACES[race.course].name}! Sail through the <b>yellow</b> gates`);
+    } else if (ev === 'gate') {
+      sound.chime();
+      foamBurst(boat.x, boat.z, 8, 2.2, 0.7);
+    } else if (ev === 'finish') {
+      sound.chime();
+      foamBurst(boat.x, boat.z, 20, 3.2, 0.9);
+      const best = race.best[race.course]!;
+      const record = best === race.result;
+      if (record) localStorage.setItem(`raceBest:${race.course}`, String(race.result));
+      toast(record ? `${trophyIcon} ${RACES[race.course].name} record: <b>${fmt(race.result!)}</b>` : `${flagIcon} Finished in <b>${fmt(race.result!)}</b> · best ${fmt(best)}`, 4);
+    } else if (ev === 'timeout') toast(`${watchIcon} Race timed out`);
+    const racing = race.phase === 'racing';
+    raceHud.hidden = !racing;
+    if (racing) {
+      const g = RACES[race.course].gates;
+      const gate = race.next === 0 ? g.length : race.next;
+      const best = race.best[race.course];
+      raceHud.innerHTML = `<span>${RACES[race.course].name}</span><b>${fmt(race.time)}</b><span>Gate ${gate}/${g.length}</span>${best ? `<span>Best ${fmt(best)}</span>` : ''}`;
+    }
+    for (const c of courses) c.update(time, sea, race);
+    for (const { sign, g } of startSigns) sign.visible = !racing && revealed(g.x, g.z) && Math.hypot(g.x - boat.x, g.z - boat.z) < 45;
+
+    // Kraken: rises from its whirlpool when you come close, slams the boat if you get too close.
+    const kev = kraken.update(dt, time, boat, sea);
+    if (kev.rose) {
+      shake = 1;
+      sound.bump(1);
+      toast(`${tentacleIcon} The <b>Kraken</b> wakes! Keep your distance`, 3);
+    }
+    if (kev.slam && !sinking) {
+      shoveBoat(boat, kev.slam.x, kev.slam.z, 16);
+      shake = 1;
+      sound.bump(1);
+      foamBurst(boat.x, boat.z, 14, 3, 0.9);
+      if (input.isTouchUI()) navigator.vibrate?.(60);
+    }
+    // Its whirlpool: foam spiralling in, visible from a distance while it sleeps.
+    const kd = Math.hypot(boat.x - KRAKEN.x, boat.z - KRAKEN.z);
+    whirlClock += dt;
+    if (kd < 80 && whirlClock > 0.07) {
+      whirlClock = 0;
+      const a = Math.random() * Math.PI * 2;
+      const r = 4 + Math.random() * 9;
+      const sp = 3.2 - kraken.rise * 1.5;
+      wake.spawn(KRAKEN.x + Math.cos(a) * r, KRAKEN.z + Math.sin(a) * r, (-Math.sin(a) * sp - Math.cos(a) * 0.9), (Math.cos(a) * sp - Math.sin(a) * 0.9), 2.2, 1.1, 0.55);
+    }
+
+    const openWater = Math.min(...ZONES.map((z) => Math.hypot(boat.x - z.x, boat.z - z.z) - z.r)) > 22 && kd > 45 && !racing;
+    dolphins.update(dt, time, boat, sea, openWater && running && !sinking);
+
     // Boat: ride the wave (height, pitch and roll from the surface slope), bow up under throttle, lean into turns, hop.
     const w = sea(boat.x, boat.z);
     const slopeF = w.sx * fx + w.sz * fz;
@@ -419,14 +753,21 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     hop = Math.max(0, hop - dt * 2.5);
     if (prevHop > 0 && hop === 0) foamBurst(boat.x, boat.z, 12, 2.4, 0.8);
     const hopY = hop > 0 ? Math.sin((1 - hop) * Math.PI) * 1.2 : 0;
-    jukung.root.position.set(boat.x, w.h + 0.12 + hopY, boat.z);
-    jukung.root.rotation.y = boat.heading;
-    jukung.body.rotation.x = pitch + Math.atan(slopeF) * 0.9;
-    jukung.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9;
-    jukung.sail.rotation.y = 0.5 + Math.sin(time * 0.9) * 0.04 + MathUtils.clamp(boat.angVel * 0.15, -0.2, 0.2);
+    const sinkY = sinking ? -sinking * sinking * 1.1 : 0;
+    ship.root.position.set(boat.x, w.h + 0.12 + hopY + sinkY, boat.z);
+    ship.root.rotation.y = boat.heading;
+    ship.body.rotation.x = pitch + Math.atan(slopeF) * 0.9 - sinking * 0.35;
+    ship.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9;
+    ship.sail.rotation.y = 0.22 + Math.sin(time * 0.9) * 0.04 + MathUtils.clamp(boat.angVel * 0.15, -0.2, 0.2);
     boatShadow.position.set(boat.x, w.h + 0.16, boat.z);
     boatShadow.rotation.y = boat.heading;
-    boatShadow.visible = hop === 0 || hopY < 0.6;
+    boatShadow.visible = (hop === 0 || hopY < 0.6) && !sinking;
+
+    // Guide arrow: next gate while racing, the start gate when nearby.
+    // Only while racing: a new visitor is left to explore, never pointed at a race.
+    const goal = RACES[race.course].gates[racing ? race.next : 0];
+    const showArrow = running && !sinking && !ui.openKey && racing;
+    arrow.update(time, boat.x, w.h, boat.z, goal.x, goal.z, showArrow);
 
     // Wake: foam peeling off the stern and the bow in a V, plus small ripples when drifting.
     const speed = Math.abs(boat.u);
@@ -434,12 +775,12 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     if (wakeClock > 0.05) {
       wakeClock = 0;
       const k = Math.min(1, speed / 8);
-      if (speed > 1.2) {
+      if (speed > 1.2 && !sinking) {
         for (const side of [-1, 1]) {
           const out = 0.8 + speed * 0.07;
           wake.spawn(boat.x - fx * 2.5 + rx * side * 0.4, boat.z - fz * 2.5 + rz * side * 0.4, rx * side * out - fx * 0.4, rz * side * out - fz * 0.4, 2.3, 1.0 + speed * 0.05, 0.6 * k);
           wake.spawn(boat.x + fx * 2.0 + rx * side * 0.5, boat.z + fz * 2.0 + rz * side * 0.5, rx * side * (1.3 + speed * 0.09), rz * side * (1.3 + speed * 0.09), 1.0, 0.7, 0.5 * k);
-          wake.spawn(boat.x + fx * 1.6 + rx * side * 2.25, boat.z + fz * 1.6 + rz * side * 2.25, rx * side * 0.6, rz * side * 0.6, 0.8, 0.5, 0.45 * k);
+          wake.spawn(boat.x + fx * 0.6 + rx * side * 1.15, boat.z + fz * 0.6 + rz * side * 1.15, rx * side * 0.6, rz * side * 0.6, 0.8, 0.5, 0.45 * k);
         }
       } else if (Math.random() < 0.08) {
         const side = Math.random() < 0.5 ? -1 : 1;
@@ -464,6 +805,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     target.z += (boat.z + v.z * 0.45 + shiftZ - target.z) * kc;
     if (running) introZoom += (1 - introZoom) * (1 - Math.exp(-1.6 * dt));
     shake = Math.max(0, shake - dt * 2.5);
+    updateReveal(dt);
     camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
     camera.position.x += (Math.random() - 0.5) * shake * 0.8;
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
@@ -483,10 +825,14 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
     // Markers: prompt for the nearest one, titles for the ones around the boat.
     near = running && !ui.openKey ? nearestMarker(markers, boat.x, boat.z) : null;
-    ui.setPrompt(near);
-    ui.setBoatOnMap(boat.x, boat.z);
+    const boardD = Math.hypot(RACE_BOARD.x - boat.x, RACE_BOARD.z - boat.z);
+    nearBoard = running && !ui.openKey && !racing && boardD < TRIGGER_RADIUS + 1.5;
+    ui.setPrompt(near ?? (nearBoard ? { key: 'races', title: 'Races' } : null));
+    raceBoard.update(sea, RACE_BOARD.x, RACE_BOARD.z, 0, time); // sign faces the camera
+    raceBoardLabel.visible = revealed(RACE_BOARD.x, RACE_BOARD.z) && !racing && boardD < 30;
+    ui.setBoatOnMap(boat.x, boat.z, boat.heading);
     for (let i = 0; i < markers.length; i++) {
-      markerLabels[i].visible = Math.hypot(markers[i].x - boat.x, markers[i].z - boat.z) < 26;
+      markerLabels[i].visible = revealed(markers[i].x, markers[i].z) && Math.hypot(markers[i].x - boat.x, markers[i].z - boat.z) < 26;
     }
   };
 
@@ -508,8 +854,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   // Stop rendering (and the music) completely while the tab is hidden.
   document.addEventListener('visibilitychange', () => {
-    if (!running) return;
-    sound.pause(document.hidden);
+    if (running) sound.pause(document.hidden);
     if (document.hidden) cancelAnimationFrame(raf);
     else {
       last = performance.now();
@@ -521,7 +866,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   update(0);
   renderer.compile(scene, camera);
   renderer.render(scene, camera);
+  applyReveal(0); // hide the world: only the small ship in its ring shows until the start
   onProgress(1);
+  // Render the waiting scene right away (the ship bobs in its ring behind the start prompt).
+  last = performance.now();
+  raf = requestAnimationFrame(frame);
 
   return {
     input,
@@ -531,8 +880,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       input.enabled = true;
       ui.enabled = true;
       sound.start();
-      last = performance.now();
-      raf = requestAnimationFrame(frame);
+      revealT = 0;
       if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);
     },
   };

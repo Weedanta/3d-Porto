@@ -1,6 +1,39 @@
+# Dependencies and build output
 node_modules
 dist
 .vercel
+
+# Logs and OS junk
 *.log
 *.stackdump
 .DS_Store
+Thumbs.db
+
+# Editor
+.vscode/*
+!.vscode/extensions.json
+.idea
+
+# Env files
+.env
+.env.*
+!.env.example
+
+# Planning docs and AI assistant files: kept local, never committed
+docs/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.cursor/
+.cursorrules
+.codex/
+.gemini/
+.windsurf/
+.windsurfrules
+.continue/
+.aider*
+.github/copilot-instructions.md
+graphify-out/
+*.prompt.md

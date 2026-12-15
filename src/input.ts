@@ -1,3 +1,4 @@
+import { anchorIcon, boltIcon, resetIcon } from './icons';
 import { joystickToControls, prefersTouchUI, type Controls } from './sim';
 
 const UP = new Set(['KeyW', 'ArrowUp']);
@@ -51,10 +52,10 @@ export class Input {
       'beforeend',
       `<div id="joy-zone" aria-hidden="true"><div class="joy-base"><div class="joy-knob"></div></div></div>
        <div id="touch-buttons">
-         <button id="btn-action" class="touch-btn" aria-label="Interact">⚓</button>
-         <button id="btn-boost" class="touch-btn" aria-label="Boost">⚡</button>
+         <button id="btn-action" class="touch-btn" aria-label="Interact">${anchorIcon}</button>
+         <button id="btn-boost" class="touch-btn" aria-label="Boost">${boltIcon}</button>
        </div>
-       <button id="btn-reset" class="touch-btn small" aria-label="Reset boat">↺</button>`,
+       <button id="btn-reset" class="touch-btn small" aria-label="Reset boat">${resetIcon}</button>`,
     );
     this.base = root.querySelector<HTMLElement>('.joy-base')!;
     this.knob = root.querySelector<HTMLElement>('.joy-knob')!;

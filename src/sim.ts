@@ -174,6 +174,17 @@ export function collideBoat(s: BoatState, colliders: readonly Collider[], worldR
   return impact;
 }
 
+/** Past the edge of the map the boat is not blocked: it sinks (the game then brings it back to the start). */
+export const isOverboard = (s: BoatState, worldRadius: number) => Math.hypot(s.x, s.z) > worldRadius;
+
+/** Sets the boat moving at `speed` along the world direction (nx, nz), e.g. when a tentacle slams it. */
+export function shoveBoat(s: BoatState, nx: number, nz: number, speed: number) {
+  const f = forward(s.heading);
+  const r = right(s.heading);
+  s.u = (nx * f.x + nz * f.z) * speed;
+  s.w = (nx * r.x + nz * r.z) * speed;
+}
+
 // ---------------------------------------------------------------- input mapping
 
 /**
