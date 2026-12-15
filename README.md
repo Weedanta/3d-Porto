@@ -1,4 +1,4 @@
-# Wedanta Archipelago
+# Wedanta Banyuning
 
 A portfolio you sail through. Instead of scrolling a page, you steer a small ship around a group of islands. Each island holds part of my work: About, Projects, Career, Skills, Achievements and Contact. Sail up to a buoy and open it to read the details.
 
@@ -9,7 +9,7 @@ Classic site: [baguswedanta.com](https://baguswedanta.com)
 - **Sailing:** WASD or the arrow keys on a computer. On phones and tablets, a joystick and touch buttons. The game picks the controls from how you touch the screen, not from how wide it is.
 - **Content buoys:** light buoys float around each island. Press `E`, or tap the anchor, to open a panel with the details. Links are shareable, so `/#projects/kawal` opens that project directly.
 - **Map and fast travel:** press `M` or click the minimap.
-- **Races:** a race office floats next to the Mini-games island. It has two courses: a short lap around the island and a longer tour through the archipelago. Best times are saved in the browser.
+- **Races:** a race office floats next to the Mini-games island. It has two courses: a short lap around the island and a longer tour through Banyuning. Best times are saved in the browser.
 - **The sea:** dolphins swim alongside you in open water. A kraken sleeps to the north-east. If you sail past the edge of the map, your ship sinks and comes back to the start.
 - **Sound:** lo-fi music and ocean sounds, made in the browser while you play.
 

@@ -28,7 +28,7 @@ export const POI_HINTS = {
   kraken: { title: 'Kraken lair', text: 'Something big sleeps under the whirlpool. Keep your distance.' },
   monument: { title: 'WEDANTA monument', text: 'Where every voyage starts. Press R to sail back here.' },
   office: { title: 'Race office', text: 'Two courses: Island Lap and Grand Tour. Best times are saved.' },
-  edge: { title: 'Storm wall', text: 'Dark clouds ring the archipelago. Sail into them and the sea takes your ship.' },
+  edge: { title: 'Storm wall', text: 'Dark clouds ring Banyuning. Sail into them and the sea takes your ship.' },
 } as const;
 
 export type PoiId = keyof typeof POI_HINTS;

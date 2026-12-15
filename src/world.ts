@@ -1,5 +1,5 @@
 /**
- * Procedural art for the archipelago. Every texture is painted on a canvas at load time and every model is
+ * Procedural art for Banyuning. Every texture is painted on a canvas at load time and every model is
  * built from code, so the world costs 0 KB of image/model downloads.
  * Look: hand-made low-poly with grain, organic island outlines, foliage made of many small instanced leaves
  * (one draw call per kind), soft real-time shadows and an original cartoon sailing ship.

@@ -199,7 +199,7 @@ export class UI {
          const b = best[id];
          return `<div class="race-card">
            <div><h3>${flagIcon} ${esc(r.name)}</h3>
-             <p class="muted">${r.gates.length} gates · ${id === 'lap' ? 'around the Mini-games island' : 'a long tour through the archipelago'}</p>
+             <p class="muted">${r.gates.length} gates · ${id === 'lap' ? 'around the Mini-games island' : 'a long tour through Banyuning'}</p>
              <p class="race-best">${b ? `Best ${time(b)}` : 'No time yet'}</p></div>
            <button type="button" class="race-go" data-race="${id}">Sail to start</button>
          </div>`;

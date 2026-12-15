@@ -244,7 +244,7 @@ const LAP: [number, number][] = [
   [24, -6],
 ];
 
-/** Long course through the middle of the archipelago (world coordinates): past Career, out round Achievements, back. */
+/** Long course through the middle of Banyuning (world coordinates): past Career, out round Achievements, back. */
 const GRAND: [number, number][] = [
   [30, 45],
   [28, 12],
