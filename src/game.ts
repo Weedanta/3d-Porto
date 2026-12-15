@@ -192,7 +192,9 @@ function createBuoys(markers: readonly Marker[]) {
 /** Text lying on the water (placeholder until the 3D letters of the M3 reveal). */
 function createLabel(text: string, scale = 1, flag = false) {
   const map = labelTexture(text, flag);
-  const s = new Sprite(new SpriteMaterial({ map, depthWrite: false }));
+  // Drawn last and without depth testing, so island names stay readable in front of clouds and the storm wall.
+  const s = new Sprite(new SpriteMaterial({ map, depthWrite: false, depthTest: false }));
+  s.renderOrder = 30;
   const aspect = map.image.width / map.image.height;
   s.scale.set(4 * aspect * scale, 4 * scale, 1);
   return s;
@@ -352,9 +354,25 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   // Camera rig: fixed world orientation, follows with damping and a small look-ahead. Low and behind the ship,
   // aimed above it, so the horizon, the blue sky and the clouds are in view (the same framing as the share poster).
-  const OFFSET = new Vector3(0, 9, 20);
-  const AIM = new Vector3(0, 3, -8);
+  // Two views, toggled with V or the camera button: 'sail' (low, behind the ship) and 'chart' (high, top-down,
+  // the original view). The switch glides along an arc instead of cutting.
+  const VIEWS = {
+    sail: { offset: new Vector3(0, 9, 20), aim: new Vector3(0, 3, -8) },
+    chart: { offset: new Vector3(0, 30, 24), aim: new Vector3(0, 0, 0) },
+  };
+  type View = keyof typeof VIEWS;
+  let view: View = localStorage.getItem('banyuning:view') === 'chart' ? 'chart' : 'sail';
+  let viewT = view === 'chart' ? 1 : 0; // 0 = sail, 1 = chart
+  const OFFSET = new Vector3().copy(VIEWS[view].offset);
+  const AIM = new Vector3().copy(VIEWS[view].aim);
   const aimAt = new Vector3();
+  /** Blends the two views; eased, with a little extra lift mid-way so the camera swings up and over. */
+  const applyView = (t: number) => {
+    const e = t * t * (3 - 2 * t);
+    OFFSET.lerpVectors(VIEWS.sail.offset, VIEWS.chart.offset, e);
+    OFFSET.y += Math.sin(Math.PI * e) * 4;
+    AIM.lerpVectors(VIEWS.sail.aim, VIEWS.chart.aim, e);
+  };
   const target = new Vector3(boat.x, 0, boat.z);
 
   const input = new Input(hud);
@@ -452,6 +470,36 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   });
   renderSound();
   hud.querySelector('#btn-classic')?.before(soundBtn);
+
+  // View toggle: sail (behind the ship, sky in view) <-> chart (top-down).
+  const viewBtn = document.createElement('button');
+  viewBtn.type = 'button';
+  viewBtn.id = 'btn-view';
+  viewBtn.className = 'icon-btn';
+  const renderView = () => {
+    const chart = view === 'chart';
+    viewBtn.innerHTML = chart
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17c3-2 5-2 8 0s5 2 8 0 3-1 4-1" fill="none" stroke="#17394a" stroke-width="2" stroke-linecap="round"/><path d="M12 3v10M12 4l6 7h-6" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M7 13h10l-2 3H9z" fill="#c98a4b" stroke="#17394a" stroke-width="1.8" stroke-linejoin="round"/></svg><kbd>V</kbd>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#f6e7c4" stroke="#17394a" stroke-width="2"/><path d="M12 5l2.2 7H9.8z" fill="#d8432f" stroke="#17394a" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 19l-2.2-7h4.4z" fill="#17394a"/></svg><kbd>V</kbd>';
+    viewBtn.title = chart ? 'Sail view (V)' : 'Top-down view (V)';
+    viewBtn.setAttribute('aria-label', viewBtn.title);
+  };
+  const toggleView = () => {
+    view = view === 'chart' ? 'sail' : 'chart';
+    localStorage.setItem('banyuning:view', view);
+    renderView();
+  };
+  viewBtn.addEventListener('click', () => {
+    toggleView();
+    viewBtn.blur();
+  });
+  addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyV' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || ui.openKey || ui.mapOpen) return;
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return;
+    toggleView();
+  });
+  renderView();
+  soundBtn.before(viewBtn);
 
   // Panel open/close keeps the URL hash in sync (#projects/kawal), so links are shareable and Back closes it.
   // Only history entries pushed by this page load are ever stepped back over, and Back/Forward never moves the
@@ -870,6 +918,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     if (running) introZoom += (1 - introZoom) * (1 - Math.exp(-1.6 * dt));
     shake = Math.max(0, shake - dt * 2.5);
     updateReveal(dt);
+    const viewGoal = view === 'chart' ? 1 : 0;
+    if (viewT !== viewGoal) {
+      viewT = viewGoal > viewT ? Math.min(viewGoal, viewT + dt / 1.1) : Math.max(viewGoal, viewT - dt / 1.1);
+      applyView(viewT);
+    }
     camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
     camera.position.x += (Math.random() - 0.5) * shake * 0.8;
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
