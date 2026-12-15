@@ -15,6 +15,7 @@ import {
   ConeGeometry,
   CylinderGeometry,
   TorusGeometry,
+  SphereGeometry,
   Vector2,
   MathUtils,
   MeshLambertMaterial,
@@ -33,7 +34,7 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Soundtrack } from './audio';
 import { drawFlag, flagIcon, stormIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
-import { createArrow, createDolphins, createKraken, createRaceBoard, createRaceCourse, createStormWall, STORM_START } from './fun';
+import { createArrow, createDolphins, createKraken, createRaceCourse, createStormWall, STORM_START } from './fun';
 import { detectTouchUI, Input } from './input';
 import {
   approachPoint,
@@ -61,6 +62,10 @@ import {
 } from './layout';
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider } from './sim';
 import { UI } from './ui';
+import { buildMissions, Missions, type MissionCtx, type MissionMode } from './missions';
+import { fetchLeaderboard, leaderboardOnline, shortName, submitTime } from './leaderboard';
+import { createRaceOffice } from './raceOffice';
+import type { RaceId } from './layout';
 import { buildShoreField, createWater, damping, SUN_DIR, waveSample, type WaveSample } from './water';
 import { buildWorld, createBlobShadow, createMonument, createShip, createSky, texturize, createWake, wind } from './world';
 
@@ -230,7 +235,8 @@ function labelTexture(text: string, flag = false) {
 // ---------------------------------------------------------------- game
 
 export interface Game {
-  start(): void;
+  /** Sets sail. 'tutorial' keeps the mission card unfolded even for returning visitors. */
+  start(mode?: MissionMode): void;
   input: Input;
 }
 
@@ -284,13 +290,13 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const storm = createStormWall();
   scene.add(storm.group);
   scene.add(kraken.group);
-  const raceBoard = createRaceBoard();
-  scene.add(raceBoard.group);
+  const raceOffice = createRaceOffice();
+  scene.add(raceOffice.group);
   const raceBoardLabel = createLabel('Races', 1, true);
   raceBoardLabel.position.set(RACE_BOARD.x, 6, RACE_BOARD.z);
   raceBoardLabel.visible = false;
   scene.add(raceBoardLabel);
-  const colliders = [...islandColliders, ...rocks, ...buoyColliders, ...monumentColliders, ...kraken.colliders, { x: RACE_BOARD.x, z: RACE_BOARD.z, r: 2.2 }];
+  const colliders = [...islandColliders, ...rocks, ...buoyColliders, ...monumentColliders, ...kraken.colliders, { x: RACE_BOARD.x - 2.4, z: RACE_BOARD.z, r: 2.2 }, { x: RACE_BOARD.x + 2.4, z: RACE_BOARD.z, r: 2.2 }];
 
   const field = buildShoreField(islandColliders, [...rocks, ...monumentColliders.map((c) => ({ ...c, r: c.r * 0.5 }))], WORLD_RADIUS + 40);
   const water = createWater(field, FOG);
@@ -402,6 +408,12 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let near: Marker | null = null;
   let nearBoard = false;
   let running = false;
+  // Promo capture mode (?promo): no render loop and no HUD chrome. A script drives the ship and the camera frame by
+  // frame through window.__promo (see promo/scripts/capture.mjs).
+  const promo = new URLSearchParams(location.search).has('promo');
+  let promoCtl: ((b: typeof boat, t: number) => { throttle: number; steer: number; boost: boolean }) | null = null;
+  let promoRaces = true;
+  let promoCam: ((cam: PerspectiveCamera, b: typeof boat, t: number) => void) | null = null;
 
   /** Moves the boat instantly (behind a short fade) and snaps the camera. */
   const teleport = (x: number, z: number, heading: number) => {
@@ -450,6 +462,62 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       if (open) ui.setBoatOnMap(boat.x, boat.z, boat.heading);
     },
   });
+
+  // Leaderboard board on the race office: top three names per course, flipping between courses.
+  const leaders: Record<RaceId, string[] | null> = { lap: null, grand: null };
+  let boardCourse = 0;
+  let boardFlip = 0;
+  const paintLeaders = () => {
+    const id = RACE_IDS[boardCourse];
+    const names = leaders[id];
+    raceOffice.paintBoard(RACES[id].name, names ?? [], !leaderboardOnline ? 'Offline' : names && !names.length ? 'Be the first!' : undefined);
+  };
+  const loadLeaders = (ids: readonly RaceId[] = RACE_IDS) => {
+    if (!leaderboardOnline || promo) return paintLeaders();
+    for (const id of ids)
+      fetchLeaderboard(id, 3).then(
+        (rows) => {
+          leaders[id] = rows.filter((r) => r.rank <= 3).slice(0, 3).map((r) => shortName(r.name));
+          paintLeaders();
+        },
+        () => {},
+      );
+  };
+
+  // The crown: once every treasure is found, a golden crown spins above the ship.
+  const crown = (() => {
+    const g = new Group();
+    const gold = new MeshLambertMaterial({ color: '#ffc928', emissive: '#7a4a00', emissiveIntensity: 0.35 });
+    const ink = new MeshLambertMaterial({ color: '#17394a' });
+    const band = new Mesh(new CylinderGeometry(0.62, 0.55, 0.42, 20, 1, true), gold);
+    band.material.side = DoubleSide;
+    const rim = new Mesh(new TorusGeometry(0.58, 0.07, 6, 24).rotateX(Math.PI / 2), gold);
+    rim.position.y = -0.2;
+    g.add(band, rim);
+    const gems = ['#d8432f', '#3cc6bf', '#d8432f', '#3cc6bf', '#d8432f'];
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const spike = new Mesh(new ConeGeometry(0.16, 0.46, 6), gold);
+      spike.position.set(Math.cos(a) * 0.6, 0.42, Math.sin(a) * 0.6);
+      const ball = new Mesh(new SphereGeometry(0.08, 8, 6), gold);
+      ball.position.set(Math.cos(a) * 0.6, 0.68, Math.sin(a) * 0.6);
+      const gem = new Mesh(new SphereGeometry(0.09, 8, 6), new MeshLambertMaterial({ color: gems[i], emissive: gems[i], emissiveIntensity: 0.3 }));
+      gem.position.set(Math.cos(a) * 0.62, 0, Math.sin(a) * 0.62);
+      g.add(spike, ball, gem);
+    }
+    const shadowRing = new Mesh(new TorusGeometry(0.62, 0.035, 4, 24).rotateX(Math.PI / 2), ink);
+    shadowRing.position.y = 0.2;
+    g.add(shadowRing);
+    g.scale.setScalar(0.32);
+    g.visible = false;
+    return g;
+  })();
+  ship.crownAnchor.add(crown); // floats over the little house on deck, rocking with the ship
+  let crowned = false;
+
+  // Missions: the guided route from the start to the profile and the other islands.
+  const missions = new Missions(hud, buildMissions(markers), () => input.isTouchUI());
+  const missionCtx: MissionCtx = { openKey: null };
 
   // Sound toggle in the top bar (audio itself starts on the "set sail" gesture).
   const soundBtn = document.createElement('button');
@@ -717,7 +785,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     acc += dt;
     let impact = 0;
     while (acc >= FIXED_DT) {
-      stepBoat(boat, sinking ? NO_CONTROLS : input.controls(boat.heading), FIXED_DT);
+      stepBoat(boat, sinking ? NO_CONTROLS : promoCtl ? promoCtl(boat, time) : input.controls(boat.heading), FIXED_DT);
       impact = Math.max(impact, collideBoat(boat, colliders, Infinity));
       if (ui.openKey) {
         // Anchored while a panel is open: the ship eases to a stop instead of drifting away from what you opened.
@@ -727,6 +795,14 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
         boat.angVel *= k;
       }
       acc -= FIXED_DT;
+    }
+    if (running && !sinking && !promo) {
+      missionCtx.openKey = ui.openKey;
+      const done = missions.update(missionCtx, boat);
+      if (done) {
+        sound.chime();
+        toast(done === 'all' ? `${trophyIcon} <b>All missions complete!</b> Banyuning is yours to explore.` : `${flagIcon} Mission complete: <b>${done}</b>`, 3);
+      }
     }
     const fx = -Math.sin(boat.heading);
     const fz = -Math.cos(boat.heading);
@@ -759,7 +835,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
 
     // Race: gates in order around the Mini-games island.
-    const ev = running && !sinking ? stepRace(race, boat.x, boat.z, dt) : null;
+    const ev = running && !sinking && promoRaces ? stepRace(race, boat.x, boat.z, dt) : null;
     if (ev === 'start') {
       sound.chime();
       toast(`${flagIcon} ${RACES[race.course].name}! Sail through the <b>yellow</b> gates`);
@@ -773,6 +849,27 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       const record = best === race.result;
       if (record) localStorage.setItem(`raceBest:${race.course}`, String(race.result));
       toast(record ? `${trophyIcon} ${RACES[race.course].name} record: <b>${fmt(race.result!)}</b>` : `${flagIcon} Finished in <b>${fmt(race.result!)}</b> · best ${fmt(best)}`, 4);
+      // A new best: offer to put it on the leaderboard (the name is only asked for here, after winning).
+      if (record && leaderboardOnline && !promo) {
+        const course = race.course;
+        const result = race.result!;
+        setTimeout(async () => {
+          input.enabled = false;
+          const name = await ui.askLeaderboard(RACES[course].name, fmt(result));
+          input.enabled = running && !ui.openKey && !ui.mapOpen;
+          if (!name) return;
+          submitTime(course, result, name).then(
+            (rank) => {
+              toast(`${trophyIcon} You're <b>#${rank}</b> on the ${RACES[course].name} leaderboard!`, 3.5);
+              ui.refreshBoard(course);
+              boardCourse = RACE_IDS.indexOf(course);
+              boardFlip = 0;
+              loadLeaders([course]);
+            },
+            () => toast(`${watchIcon} Could not reach the leaderboard. Try again later.`, 3),
+          );
+        }, 1400);
+      }
     } else if (ev === 'timeout') toast(`${watchIcon} Race timed out`);
     const racing = race.phase === 'racing';
     raceHud.hidden = !racing;
@@ -877,8 +974,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
     // Guide arrow: next gate while racing, the start gate when nearby.
     // Only while racing: a new visitor is left to explore, never pointed at a race.
-    const goal = RACES[race.course].gates[racing ? race.next : 0];
-    const showArrow = running && !sinking && !ui.openKey && racing;
+    // Otherwise it points at the current mission's target while the mission card is open.
+    const missionGoal = racing || promo ? null : missions.target;
+    const goal = missionGoal ?? RACES[race.course].gates[racing ? race.next : 0];
+    const showArrow = running && !sinking && !ui.openKey && (racing || (!!missionGoal && Math.hypot(missionGoal.x - boat.x, missionGoal.z - boat.z) > 10));
     arrow.update(time, boat.x, w.h, boat.z, goal.x, goal.z, showArrow);
 
     // Wake: foam peeling off the stern and the bow in a V, plus small ripples when drifting.
@@ -928,6 +1027,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
     camera.lookAt(aimAt.copy(AIM).multiplyScalar(zoom * introZoom).add(target));
     if (debug) (window as unknown as { __camHook?: (cam: typeof camera, t: number) => void }).__camHook?.(camera, time);
+    promoCam?.(camera, boat, time);
     sky.update(camera.position, dt);
 
     // Sun and its shadow frustum follow the view (snapped to whole metres to avoid shimmering).
@@ -945,9 +1045,26 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     // Markers: prompt for the nearest one, titles for the ones around the boat.
     near = running && !ui.openKey ? nearestMarker(markers, boat.x, boat.z) : null;
     const boardD = Math.hypot(RACE_BOARD.x - boat.x, RACE_BOARD.z - boat.z);
-    nearBoard = running && !ui.openKey && !racing && boardD < TRIGGER_RADIUS + 1.5;
+    nearBoard = running && !ui.openKey && !racing && boardD < TRIGGER_RADIUS + 3;
     ui.setPrompt(near ?? (nearBoard ? { key: 'races', title: 'Races' } : null));
-    raceBoard.update(sea, RACE_BOARD.x, RACE_BOARD.z, 0, time); // sign faces the camera
+    raceOffice.update(sea, RACE_BOARD.x, RACE_BOARD.z, 0, time); // boards face the camera
+    boardFlip += dt;
+    if (boardFlip > 7) {
+      boardFlip = 0;
+      boardCourse = (boardCourse + 1) % RACE_IDS.length;
+      if (boardD < 90) paintLeaders();
+    }
+    // The crown, once every treasure has been found.
+    if (!crowned && running && ui.allFound) {
+      crowned = true;
+      crown.visible = true;
+      if (!promo) toast(`${trophyIcon} <b>Every treasure found!</b> You're the king of Banyuning.`, 4);
+    }
+    if (crown.visible) {
+      crown.position.set(Math.cos(time * 1.4) * 0.12, Math.sin(time * 2.2) * 0.06, Math.sin(time * 1.4) * 0.12);
+      crown.rotation.y = time * 2.2;
+      crown.rotation.z = Math.sin(time * 1.3) * 0.12;
+    }
     raceBoardLabel.visible = revealed(RACE_BOARD.x, RACE_BOARD.z) && !racing && boardD < 30;
     ui.setBoatOnMap(boat.x, boat.z, boat.heading);
     for (let i = 0; i < markers.length; i++) {
@@ -974,7 +1091,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   // Stop rendering (and the music) completely while the tab is hidden.
   document.addEventListener('visibilitychange', () => {
     if (running) sound.pause(document.hidden);
-    if (document.hidden) cancelAnimationFrame(raf);
+    if (document.hidden || promo) cancelAnimationFrame(raf);
     else {
       last = performance.now();
       raf = requestAnimationFrame(frame);
@@ -989,16 +1106,44 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   onProgress(1);
   // Render the waiting scene right away (the ship bobs in its ring behind the start prompt).
   last = performance.now();
-  raf = requestAnimationFrame(frame);
+  if (!promo) raf = requestAnimationFrame(frame);
+
+  if (promo)
+    Object.assign(window, {
+      __promo: {
+        boat, race, markers, RACES, KRAKEN, ZONES, SPAWN, RACE_BOARD, camera,
+        get time() { return time; },
+        get sinking() { return sinking; },
+        advance(dt: number) { update(dt); renderer.render(scene, camera); },
+        setControls(f: typeof promoCtl) { promoCtl = f; },
+        setCamera(f: typeof promoCam) { promoCam = f; },
+        setRaces(on: boolean) { promoRaces = on; },
+        teleport(x: number, z: number, heading: number) {
+          Object.assign(boat, createBoat(x, z, heading));
+          target.set(x, 0, z);
+          sinking = 0;
+        },
+        setView(v: View) { view = v; viewT = v === 'chart' ? 1 : 0; applyView(viewT); },
+        openMarker(key: string) { const m = markers.find((k) => k.key === key); if (m) openPanel(m, false); },
+        openRaces() { ui.openRaces(race.best); },
+        closePanel() { if (ui.openKey) { ui.closePanel(); input.enabled = true; } },
+        hop() { hop = 1; },
+        resetRace() { Object.assign(race, { phase: 'idle', next: 1, time: 0 }); },
+        setBest(id: 'lap' | 'grand', v: number | null) { race.best[id] = v; },
+        renderAudio: (seconds: number, events: [number, string, number?][], bpm: number) => Soundtrack.renderOffline(seconds, events, bpm),
+      },
+    });
 
   return {
     input,
-    start() {
+    start(mode: MissionMode = 'play') {
       if (running) return;
       running = true;
+      if (!promo) missions.start(mode);
+      loadLeaders();
       input.enabled = true;
       ui.enabled = true;
-      sound.start();
+      if (!promo) sound.start();
       revealT = 0;
       if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);
     },

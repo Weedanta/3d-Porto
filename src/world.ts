@@ -1914,6 +1914,10 @@ export function createShip() {
     cabin.add(inked(buoy, 0.012));
   }
   cabin.position.set(0, floor, CZ);
+  // Where the crown floats once every treasure is found: just above the ridge of the house.
+  const crownAnchor = new Group();
+  crownAnchor.position.set(0, WALL + RH + 0.42, 0);
+  cabin.add(crownAnchor);
   body.add(cabin);
   // Stern lantern on a bracket.
   const lanternZ = CZ + CD / 2 + 0.28;
@@ -2078,7 +2082,7 @@ export function createShip() {
   texturize(root, 1.6, 0.26, 3);
   shadows(root);
   for (const [m, w] of inks) addInk(m, w);
-  return { root, body, sail: sails, waveFlag };
+  return { root, body, sail: sails, waveFlag, crownAnchor };
 }
 
 // ---------------------------------------------------------------- sky (same look as the share poster)

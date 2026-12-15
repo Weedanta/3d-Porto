@@ -8,7 +8,10 @@ export default defineConfig({
     // The lazy game chunk is mostly Three.js; all of it is ~230 KB gzip, within the 250 KB budget.
     chunkSizeWarningLimit: 850,
   },
+  // The promo video project writes thousands of frames while it captures from this dev server.
+  server: { watch: { ignored: ['**/promo/**'] } },
   test: {
+    exclude: ['**/node_modules/**', 'promo/**'],
     environment: 'node',
   },
 });
