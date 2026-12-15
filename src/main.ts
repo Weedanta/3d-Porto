@@ -51,13 +51,31 @@ async function run() {
   // The 3D scene (small ship in its ring) fades in behind the start prompt.
   document.documentElement.classList.add('loaded');
   boot.classList.add('ready');
+  if (new URLSearchParams(location.search).has('promo')) {
+    // Promo capture: start at once and hide the HUD chrome (panels, toasts and the race timer stay).
+    const css = 'html.promo #nameplate,html.promo #corner,html.promo #prompt,html.promo #hint,html.promo #touch,html.promo .touch{display:none!important}';
+    document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
+    document.documentElement.classList.add('promo', 'sailing');
+    game.start();
+    boot.remove();
+    return;
+  }
   text.textContent = game.input.isTouchUI() ? 'Tap to set sail' : 'Press any key to set sail';
   await waitForFirstInput();
 
   document.documentElement.classList.add('sailing');
   game.start();
   setTimeout(() => boot.remove(), 1500);
-  setTimeout(() => document.getElementById('hint')?.classList.add('hidden'), 8000);
+  // First visit: game-style button prompts (tour.ts) take over from the controls hint.
+  if (localStorage.getItem('banyuning:hints')) {
+    setTimeout(() => document.getElementById('hint')?.classList.add('hidden'), 8000);
+    return;
+  }
+  document.getElementById('hint')?.classList.add('hidden');
+  await new Promise((r) => setTimeout(r, 1400));
+  const { runHints } = await import('./tour');
+  await runHints(game.input.isTouchUI());
+  localStorage.setItem('banyuning:hints', '1');
 }
 
 run().catch((err) => {

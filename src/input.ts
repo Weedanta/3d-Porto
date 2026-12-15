@@ -102,6 +102,7 @@ export class Input {
   }
 
   private onKeyDown = (e: KeyboardEvent) => {
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return; // typing a name, not sailing
     if (PREVENT.has(e.code) && this.enabled) e.preventDefault();
     if (e.repeat) return;
     this.keys.add(e.code);

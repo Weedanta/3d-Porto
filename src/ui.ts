@@ -5,6 +5,7 @@
 import { chartSvg, compassSvg, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
 import { anchorIcon, closeIcon, downIcon, extIcon, flagIcon } from './icons';
 import { skillInventory } from './skills';
+import { cleanName, fetchLeaderboard, leaderboardOnline, NAME_MAX, playerName, setPlayerName } from './leaderboard';
 import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type RaceId, type ZoneId } from './layout';
 
 /** SVG path of every island outline, in a -WORLD_RADIUS..WORLD_RADIUS viewBox (the map matches the world). */
@@ -171,10 +172,13 @@ export class UI {
     // Race office panel: "Sail to start" buttons.
     this.body.addEventListener('click', (e) => {
       const b = (e.target as Element).closest<HTMLButtonElement>('[data-race]');
-      if (b) this.opts.onRace(b.dataset.race as RaceId);
+      if (b) return this.opts.onRace(b.dataset.race as RaceId);
+      const tab = (e.target as Element).closest<HTMLButtonElement>('[data-lb]');
+      if (tab) void this.loadBoard(tab.dataset.lb as RaceId);
     });
     addEventListener('keydown', (e) => {
-      if (!this.enabled || e.repeat) return;
+      if (!this.enabled || e.repeat || this.asking) return;
+      if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return; // typing a name
       if (e.code === 'Escape') {
         if (this.mapOpen) this.toggleMap(false);
         else if (this.openKey) this.opts.onClosePanel();
@@ -203,8 +207,112 @@ export class UI {
              <p class="race-best">${b ? `Best ${time(b)}` : 'No time yet'}</p></div>
            <button type="button" class="race-go" data-race="${id}">Sail to start</button>
          </div>`;
-       }).join('')}`,
+       }).join('')}
+       <section class="lb" aria-labelledby="lb-title">
+         <h3 id="lb-title">Leaderboard</h3>
+         <p class="muted">Set a new best time and you can add your name.</p>
+         <div class="lb-tabs" role="tablist">${RACE_IDS.map((id) => `<button type="button" role="tab" data-lb="${id}" aria-selected="${id === this.lbCourse}">${esc(RACES[id].name)}</button>`).join('')}</div>
+         <ol class="lb-list" aria-live="polite"></ol>
+       </section>`,
     );
+    void this.loadBoard(this.lbCourse);
+  }
+
+  private lbCourse: RaceId = 'lap';
+  private lbToken = 0;
+
+  /** Fills the race office leaderboard for one course (top 10 plus your own row). */
+  private async loadBoard(course: RaceId) {
+    this.lbCourse = course;
+    const token = ++this.lbToken;
+    const list = this.body.querySelector<HTMLElement>('.lb-list');
+    if (!list) return;
+    this.body.querySelectorAll<HTMLElement>('[data-lb]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.lb === course)));
+    if (!leaderboardOnline) {
+      list.innerHTML = '<li class="lb-empty">Leaderboard is offline. Your best times are still saved on this device.</li>';
+      return;
+    }
+    list.innerHTML = '<li class="lb-empty">Loading times…</li>';
+    try {
+      const rows = await fetchLeaderboard(course);
+      if (token !== this.lbToken || this.openKey !== 'races') return;
+      const t = (ms: number) => `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(2).padStart(5, '0')}`;
+      list.innerHTML = rows.length
+        ? rows
+            .map((r, i) => `${i > 0 && r.rank > rows[i - 1].rank + 1 ? '<li class="lb-gap" aria-hidden="true">⋯</li>' : ''}<li class="${r.me ? 'me' : ''}"><span class="lb-rank">${r.rank}</span><span class="lb-who">${esc(r.name)}${r.me ? ' <em>you</em>' : ''}</span><b>${t(r.time_ms)}</b></li>`)
+            .join('')
+        : '<li class="lb-empty">No times yet. Be the first!</li>';
+    } catch {
+      if (token === this.lbToken) list.innerHTML = '<li class="lb-empty">Could not reach the leaderboard. Try again later.</li>';
+    }
+  }
+
+  /** True while the "add to leaderboard?" card is up. */
+  asking = false;
+
+  /**
+   * After a race with a new best time: asks whether to put it on the leaderboard and under which name.
+   * Resolves to the name, or null for "No thanks" / Esc.
+   */
+  askLeaderboard(course: string, time: string): Promise<string | null> {
+    this.asking = true;
+    const wrap = document.createElement('div');
+    wrap.id = 'lb-ask';
+    wrap.setAttribute('role', 'dialog');
+    wrap.setAttribute('aria-modal', 'true');
+    wrap.setAttribute('aria-labelledby', 'ask-title');
+    wrap.innerHTML = `<form class="ask-card">
+        <span class="ask-star" aria-hidden="true">★</span>
+        <p class="ask-kicker">${esc(course)}</p>
+        <h2 id="ask-title">New best!</h2>
+        <b class="ask-time">${esc(time)}</b>
+        <label for="ask-name">Put your name on the leaderboard?</label>
+        <input id="ask-name" maxlength="${NAME_MAX}" autocomplete="nickname" placeholder="Your name" value="${esc(playerName())}" />
+        <small class="ask-count"></small>
+        <div class="ask-actions"><button type="button" class="ask-no">No thanks</button><button type="submit" class="ask-yes">Add me!</button></div>
+      </form>`;
+    document.body.append(wrap);
+    const input = wrap.querySelector<HTMLInputElement>('input')!;
+    const yes = wrap.querySelector<HTMLButtonElement>('.ask-yes')!;
+    const count = wrap.querySelector<HTMLElement>('.ask-count')!;
+    const sync = () => {
+      const n = Array.from(input.value).length;
+      count.textContent = `${n}/${NAME_MAX}`;
+      yes.disabled = !cleanName(input.value);
+    };
+    sync();
+    setTimeout(() => input.focus({ preventScroll: true }), 350);
+    input.addEventListener('input', sync);
+    return new Promise((resolve) => {
+      const done = (name: string | null) => {
+        removeEventListener('keydown', onKey, true);
+        this.asking = false;
+        wrap.classList.add('out');
+        setTimeout(() => wrap.remove(), 250);
+        resolve(name);
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.code === 'Escape') {
+          e.stopImmediatePropagation();
+          done(null);
+        }
+      };
+      addEventListener('keydown', onKey, true);
+      wrap.querySelector('.ask-no')!.addEventListener('click', () => done(null));
+      wrap.querySelector('form')!.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const name = cleanName(input.value);
+        if (!name) return;
+        setPlayerName(name);
+        done(name);
+      });
+    });
+  }
+
+  /** Refreshes the leaderboard if the race office is open (after a new time was sent). */
+  refreshBoard(course: RaceId) {
+    if (this.openKey === 'races') void this.loadBoard(course);
+    else this.lbCourse = course;
   }
 
   private show(key: string, html: string) {
@@ -337,6 +445,11 @@ export class UI {
   /** Markers the visitor has opened ("treasures found"), kept between visits. */
   private explored = new Set<string>(JSON.parse(localStorage.getItem('explored') || '[]') as string[]);
   private mmBoat!: HTMLElement;
+
+  /** Every treasure (buoy) has been opened: the captain earns the crown. */
+  get allFound() {
+    return this.explored.size >= this.total;
+  }
 
   private renderExplored() {
     const n = this.explored.size;

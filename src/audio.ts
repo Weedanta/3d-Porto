@@ -23,7 +23,11 @@ const WALK = [-2, -1, -1, 0, 1, 1, 2];
 
 export class Soundtrack {
   muted: boolean;
-  private ctx: AudioContext | null = null;
+  private ctx: BaseAudioContext | null = null;
+  /** One 16th note in seconds (the promo render plays faster). */
+  private stepLen = STEP;
+  /** Bar where the drums come in. */
+  private drumsFrom = 2;
   private master!: GainNode;
   private music!: GainNode;
   private fx!: GainNode;
@@ -50,7 +54,13 @@ export class Soundtrack {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());
+    this.init(ctx, 1.2);
+    window.setInterval(() => this.schedule(), 25);
+  }
 
+  /** Builds the mixer, ambience and effects on a (live or offline) audio context. */
+  private init(ctx: BaseAudioContext, fadeIn: number) {
+    this.ctx = ctx;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -18;
     comp.ratio.value = 3;
@@ -58,7 +68,7 @@ export class Soundtrack {
     this.master = ctx.createGain();
     this.master.gain.value = 0;
     this.master.connect(comp);
-    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, ctx.currentTime + 0.1, 1.2); // slow fade in
+    this.master.gain.setTargetAtTime(this.muted ? 0 : 0.9, ctx.currentTime + 0.1, fadeIn); // slow fade in
 
     const len = ctx.sampleRate * 2;
     this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -101,7 +111,48 @@ export class Soundtrack {
     this.loop(this.noise, 0.8).connect(bp).connect(this.rush).connect(this.fx);
 
     this.next = ctx.currentTime + 0.4;
-    window.setInterval(() => this.schedule(), 25);
+  }
+
+  /**
+   * Renders the soundtrack offline (for the promo video): music at the given tempo plus effects at set times,
+   * e.g. [2.5, 'chime'] or [12, 'bump', 1]. Returns 16-bit stereo PCM as base64.
+   */
+  static async renderOffline(seconds: number, events: [number, string, number?][], bpm: number) {
+    const sr = 44100;
+    const ctx = new OfflineAudioContext(2, Math.ceil(sr * seconds), sr);
+    const s = new Soundtrack();
+    s.muted = false;
+    s.stepLen = 60 / bpm / 4;
+    s.drumsFrom = 0;
+    s.init(ctx, 0.05);
+    s.next = 0.02;
+    while (s.next < seconds) {
+      s.play(s.step, s.next);
+      s.step++;
+      s.next += s.stepLen;
+    }
+    const groups = new Map<number, [string, number?][]>();
+    for (const [t, kind, arg] of events) {
+      const q = Math.max(1, Math.round((t * sr) / 128)) * 128 / sr;
+      groups.set(q, [...(groups.get(q) ?? []), [kind, arg]]);
+    }
+    for (const [q, list] of groups)
+      void ctx.suspend(q).then(() => {
+        for (const [kind, arg] of list) (s as unknown as Record<string, (a: number, b: number) => void>)[kind].call(s, arg ?? 1, 0);
+        void ctx.resume();
+      });
+    const buf = await ctx.startRendering();
+    const L = buf.getChannelData(0);
+    const R = buf.getChannelData(1);
+    const pcm = new Int16Array(L.length * 2);
+    for (let i = 0; i < L.length; i++) {
+      pcm[i * 2] = Math.max(-1, Math.min(1, L[i])) * 32767;
+      pcm[i * 2 + 1] = Math.max(-1, Math.min(1, R[i])) * 32767;
+    }
+    const bytes = new Uint8Array(pcm.buffer);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { sr, data: btoa(bin) };
   }
 
   setMuted(muted: boolean) {
@@ -117,8 +168,9 @@ export class Soundtrack {
   /** Silence everything while the tab is hidden. */
   pause(hidden: boolean) {
     if (!this.ctx) return;
-    if (hidden) void this.ctx.suspend();
-    else void this.ctx.resume();
+    const ctx = this.ctx as AudioContext;
+    if (hidden) void ctx.suspend();
+    else void ctx.resume();
   }
 
   /** 0..1, the boat's speed: water rushing past the hull. */
@@ -350,7 +402,7 @@ export class Soundtrack {
     while (this.next < ctx.currentTime + 0.15) {
       this.play(this.step, this.next);
       this.step++;
-      this.next += STEP;
+      this.next += this.stepLen;
     }
   }
 
@@ -358,15 +410,15 @@ export class Soundtrack {
     const bar = Math.floor(n / 16);
     const s = n % 16;
     const chord = CHORDS[bar % CHORDS.length];
-    const swung = t + (s % 4 === 2 ? STEP * 0.3 : 0); // lazy swing on the off-beat 8ths
+    const swung = t + (s % 4 === 2 ? this.stepLen * 0.3 : 0); // lazy swing on the off-beat 8ths
 
     if (s === 0) {
-      chord.notes.forEach((m, i) => this.keys(midi(m), t + i * 0.03, STEP * 15));
-      this.bass(midi(chord.bass), t, STEP * 7);
+      chord.notes.forEach((m, i) => this.keys(midi(m), t + i * 0.03, this.stepLen * 15));
+      this.bass(midi(chord.bass), t, this.stepLen * 7);
     }
-    if (s === 10) this.bass(midi(chord.bass + (bar % 2 ? 7 : 12)), swung, STEP * 5);
+    if (s === 10) this.bass(midi(chord.bass + (bar % 2 ? 7 : 12)), swung, this.stepLen * 5);
 
-    if (bar >= 2) {
+    if (bar >= this.drumsFrom) {
       // drums come in after two bars
       if (s === 0 || s === 10 || (s === 7 && bar % 2 === 1)) this.kick(s === 10 ? swung : t);
       if (s === 4 || s === 12) this.snare(t + 0.012);
