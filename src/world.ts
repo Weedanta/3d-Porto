@@ -14,11 +14,14 @@ import {
   Color,
   ConeGeometry,
   CylinderGeometry,
+  BackSide,
   DoubleSide,
+  ExtrudeGeometry,
   Float32BufferAttribute,
   Group,
   IcosahedronGeometry,
   InstancedMesh,
+  LatheGeometry,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -26,14 +29,23 @@ import {
   Object3D,
   PlaneGeometry,
   RepeatWrapping,
+  Shape,
+  ShapeGeometry,
+  ShaderMaterial,
+  Sprite,
+  SpriteMaterial,
   SphereGeometry,
   SRGBColorSpace,
+  TorusGeometry,
   TubeGeometry,
+  Vector2,
   Vector3,
   type Material,
   type Texture,
 } from 'three';
-import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { Font } from 'three/examples/jsm/loaders/FontLoader.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import monumentFontData from './content/monument-font.json';
 import { ISLAND_SHAPES, rng, ZONES, type Zone, type ZoneId } from './layout';
 import { blobRadius, type CircleCollider } from './sim';
 
@@ -1257,33 +1269,311 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
 
 // ---------------------------------------------------------------- the ship
 
-/** Cream sail cloth with the owner's logo (the Wedanta Company roundel, /icon-512.png) painted in the middle. */
-function emblem(w: number, h: number, bg: string) {
-  const cloth = (ctx: CanvasRenderingContext2D) => {
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
-    // faint cloth seams
-    ctx.strokeStyle = 'rgba(120, 90, 50, 0.18)';
-    ctx.lineWidth = 2;
-    for (let x = w / 6; x < w; x += w / 6) {
+const rgbOf = (hex: string) => {
+  const c = new Color(hex);
+  return [c.r * 255, c.g * 255, c.b * 255] as const;
+};
+
+/**
+ * Hand-painted hull planking, laid out in the hull sphere's UVs (v follows the sphere's height, so every band
+ * and plank line is a horizontal strake on the ship): caulked seams, staggered butt joints with nail heads,
+ * wood grain, chipped paint showing bare wood, a gilded ornament band and grime towards the waterline.
+ */
+function hullTexture() {
+  const W = 1024;
+  const H = 512;
+  const row = (y: number) => (Math.acos(y) / Math.PI) * H; // sphere height -> canvas row
+  const BANDS: { top: number; col: readonly number[]; kind: 'deck' | 'plank' | 'gold' }[] = [
+    { top: 1, col: rgbOf('#9a6a3e'), kind: 'deck' },
+    { top: 0.42, col: rgbOf('#f3ead6'), kind: 'plank' },
+    { top: 0.3, col: rgbOf('#e9b649'), kind: 'gold' },
+    { top: 0.2, col: rgbOf('#1f8a8a'), kind: 'plank' },
+    { top: -0.25, col: rgbOf('#f3ead6'), kind: 'plank' },
+    { top: -0.33, col: rgbOf('#2b4553'), kind: 'plank' },
+  ];
+  const bare = rgbOf('#b08458');
+  const red = rgbOf('#c0442f');
+  const goldTop = row(0.3);
+  const goldBot = row(0.2);
+  const tex = paint(W, H, (ctx) =>
+    pixels(ctx, W, H, (x, y, p) => {
+      const sy = Math.cos(((y + 0.5) / H) * Math.PI);
+      let b = 0;
+      while (b < BANDS.length - 1 && sy < BANDS[b + 1].top) b++;
+      const band = BANDS[b];
+      const top = row(band.top);
+      let col: readonly number[] = band.col;
+      let v = 1;
+      if (band.kind === 'gold') {
+        // Gilded rubbing strake with a painted lozenge frieze (a little Balinese ornament).
+        const cy = (goldTop + goldBot) / 2;
+        const hh = (goldBot - goldTop) / 2;
+        const d = Math.abs((x % 40) - 20) / 20 + Math.abs(y - cy) / (hh * 0.8);
+        if (d < 0.5) col = red;
+        else if (d < 0.66) v = 0.55;
+        if (y - goldTop < 1.5 || goldBot - y < 1.5) v = 0.5;
+        v *= 0.92 + 0.12 * fbm(x / 6, y / 6, 4, 2, W / 6, 0);
+      } else {
+        const plankH = band.kind === 'deck' ? 16 : 11;
+        const pi = Math.floor((y - top) / plankH);
+        const off = hash2(pi, b, 17) * 190;
+        const seg = Math.floor((x + off) / 190);
+        const jx = (x + off) % 190;
+        const tone = 0.88 + 0.16 * hash2(pi, seg, 23);
+        const grainN = fbm(x / 28, y / 5, 5 + b, 3, W / 28, 0);
+        v = tone * (0.9 + 0.1 * Math.sin(y * 1.4 + grainN * 14));
+        if ((y - top) % plankH < 1.3) v *= 0.5; // caulked seam
+        if (jx < 1.6) v *= 0.55; // butt joint
+        const ny = (y - top) % plankH;
+        if ((Math.abs(jx - 5) < 1.3 || Math.abs(jx - 185) < 1.3) && Math.abs(ny - plankH / 2) < 1.4) v *= 0.45; // nail heads
+        if (band.kind === 'plank') {
+          // Chipped paint: bare wood shows through in ragged patches, with a pale lifted edge around them.
+          const chip = fbm(x / 9, y / 7, 31 + b, 3, W / 9, 0);
+          if (chip > 0.73) col = bare;
+          else if (chip > 0.7) v *= 1.1;
+          // Grime and water stains towards the waterline.
+          v *= 1 - 0.22 * smoothstep(0.05, -0.32, sy) * (0.6 + 0.4 * fbm(x / 20, y / 4, 8, 2, W / 20, 0));
+        }
+      }
+      if (hash2(x, y, 41) < 0.03) v *= 0.85;
+      p[0] = Math.min(255, col[0] * v);
+      p[1] = Math.min(255, col[1] * v);
+      p[2] = Math.min(255, col[2] * v);
+      p[3] = 255;
+    }),
+  );
+  tex.wrapS = RepeatWrapping;
+  return tex;
+}
+
+/** Fore-aft deck planks (tiles): tarred seams, staggered butt joints, nail pairs, grain and scuffs. */
+function deckTexture() {
+  const base = rgbOf('#b07a46');
+  return paint(
+    256,
+    256,
+    (ctx) =>
+      pixels(ctx, 256, 256, (x, y, p) => {
+        const col = Math.floor(x / 32);
+        const off = hash2(col, 0, 5) * 256;
+        const seg = Math.floor((y + off) / 128);
+        const jy = (y + off) % 128;
+        const tone = 0.82 + 0.22 * hash2(col, seg, 9);
+        const n = fbm(x / 6, y / 40, 13 + col, 3, 256 / 6, 256 / 40);
+        let v = tone * (0.86 + 0.14 * Math.sin(x * 0.9 + n * 16));
+        if (x % 32 < 2) v *= 0.42;
+        if (jy < 1.5) v *= 0.5;
+        if ((Math.abs(jy - 5) < 1.4 || Math.abs(jy - 123) < 1.4) && (Math.abs((x % 32) - 10) < 1.4 || Math.abs((x % 32) - 22) < 1.4)) v *= 0.4;
+        v *= 0.9 + 0.1 * fbm(x / 30, y / 30, 3, 2, 256 / 30);
+        p[0] = base[0] * v;
+        p[1] = base[1] * v;
+        p[2] = base[2] * v;
+        p[3] = 255;
+      }),
+    true,
+  );
+}
+
+/** White-washed vertical boards with chipped paint, for the cabin walls. */
+function boardTexture() {
+  const paintC = rgbOf('#f3ead6');
+  const wood = rgbOf('#8a5a32');
+  return paint(
+    128,
+    128,
+    (ctx) =>
+      pixels(ctx, 128, 128, (x, y, p) => {
+        const col = Math.floor(x / 16);
+        let c: readonly number[] = paintC;
+        let v = 0.9 + 0.1 * hash2(col, 1, 3);
+        v *= 0.93 + 0.07 * Math.sin(x * 1.1 + fbm(x / 4, y / 24, 7, 2, 32, 128 / 24) * 10);
+        if (x % 16 < 1.5) v *= 0.55;
+        const chip = fbm(x / 7, y / 7, 19, 3, 128 / 7);
+        if (chip > 0.7) c = wood;
+        else if (chip > 0.665) v *= 1.08;
+        v *= 1 - 0.18 * (y / 128) ** 3; // dirt at the foot of the wall
+        p[0] = Math.min(255, c[0] * v);
+        p[1] = Math.min(255, c[1] * v);
+        p[2] = Math.min(255, c[2] * v);
+        p[3] = 255;
+      }),
+    true,
+  );
+}
+
+/** Terracotta roof tiles in overlapping rows, each tile with a rounded, shadowed lower edge. */
+function tileTexture() {
+  const base = rgbOf('#c75a3a');
+  return paint(
+    128,
+    128,
+    (ctx) =>
+      pixels(ctx, 128, 128, (x, y, p) => {
+        const r = Math.floor(y / 16);
+        const tx = (x + (r % 2) * 8) % 16;
+        const ty = y % 16;
+        const ti = Math.floor((x + (r % 2) * 8) / 16);
+        const tone = 0.85 + 0.2 * hash2(ti, r, 7);
+        const edge = 12 + 3 * Math.sqrt(Math.max(0, 1 - ((tx - 8) / 8) ** 2)); // rounded tile foot
+        let v = tone * (0.8 + 0.2 * (ty / 16)); // lighter towards the overlapping foot
+        if (ty > edge) v *= 0.5;
+        if (tx < 0.8) v *= 0.6;
+        v *= 0.92 + 0.1 * fbm(x / 8, y / 8, 29, 2, 16);
+        p[0] = Math.min(255, base[0] * v);
+        p[1] = Math.min(255, base[1] * v);
+        p[2] = Math.min(255, base[2] * v);
+        p[3] = 255;
+      }),
+    true,
+  );
+}
+
+/** Naga scales: overlapping emerald scales with dark rims and a gold sheen on each. */
+function scaleTexture() {
+  const green = rgbOf('#2f9a66');
+  const rim = rgbOf('#185c3d');
+  const sheen = rgbOf('#e8c45a');
+  return paint(
+    64,
+    64,
+    (ctx) =>
+      pixels(ctx, 64, 64, (x, y, p) => {
+        const r = Math.floor(y / 16);
+        const sx = ((x + (r % 2) * 8) % 16) - 8;
+        const sy = (y % 16) - 2;
+        const d = Math.hypot(sx, sy) / 10;
+        let c: readonly number[] = green;
+        let v = 1.05 - 0.3 * d;
+        if (d > 0.9 && sy > 0) c = rim;
+        else if (d < 0.35) {
+          c = sheen;
+          v = 0.95;
+        }
+        p[0] = Math.min(255, c[0] * v);
+        p[1] = Math.min(255, c[1] * v);
+        p[2] = Math.min(255, c[2] * v);
+        p[3] = 255;
+      }),
+    true,
+  );
+}
+
+/**
+ * Canvas sail cloth, painted like a real working sail: woven texture, double-stitched panel seams, a hemmed
+ * border with corner patches and grommets, a row of reef points, one old patch, weathering towards the foot,
+ * and the owner's logo (the Wedanta Company roundel, /icon-512.png) painted in the middle.
+ */
+function sailCloth(w: number, h: number) {
+  const draw = (ctx: CanvasRenderingContext2D) => {
+    const base = rgbOf('#f5ecd6');
+    pixels(ctx, w, h, (x, y, p) => {
+      const weave = ((x + y) % 2 ? 0.985 : 1.015) * (0.97 + 0.03 * hash2(x >> 1, y >> 1, 4));
+      const dirt = 1 - 0.13 * (y / h) ** 2 - 0.08 * fbm(x / 40, y / 40, 12, 3);
+      const v = weave * dirt;
+      p[0] = base[0] * v;
+      p[1] = base[1] * v;
+      p[2] = base[2] * v;
+      p[3] = 255;
+    });
+    const stitch = (x0: number, y0: number, x1: number, y1: number) => {
+      ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    // Panel seams: a soft fold shadow and two stitch rows each.
+    for (let x = w / 7; x < w - 2; x += w / 7) {
+      ctx.fillStyle = 'rgba(120, 90, 50, 0.13)';
+      ctx.fillRect(x - 3, 0, 6, h);
+      ctx.strokeStyle = 'rgba(110, 80, 45, 0.5)';
+      ctx.lineWidth = 1.2;
+      stitch(x - 2, 0, x - 2, h);
+      stitch(x + 2, 0, x + 2, h);
+    }
+    // An old patch, sewn on off-square.
+    ctx.save();
+    ctx.translate(w * 0.17, h * 0.72);
+    ctx.rotate(-0.08);
+    ctx.fillStyle = '#e6d6b0';
+    ctx.fillRect(-26, -20, 52, 40);
+    ctx.strokeStyle = 'rgba(110, 80, 45, 0.6)';
+    ctx.lineWidth = 1.3;
+    ctx.strokeRect(-22, -16, 44, 32);
+    ctx.restore();
+    // Hem all round, with stitching.
+    const hem = Math.round(Math.min(w, h) * 0.05);
+    ctx.fillStyle = 'rgba(190, 160, 110, 0.45)';
+    ctx.fillRect(0, 0, w, hem);
+    ctx.fillRect(0, h - hem, w, hem);
+    ctx.fillRect(0, 0, hem, h);
+    ctx.fillRect(w - hem, 0, hem, h);
+    ctx.strokeStyle = 'rgba(110, 80, 45, 0.55)';
+    stitch(hem, hem, w - hem, hem);
+    stitch(hem, h - hem, w - hem, h - hem);
+    stitch(hem, hem, hem, h - hem);
+    stitch(w - hem, hem, w - hem, h - hem);
+    // Corner reinforcement patches and brass grommets.
+    for (const [cx, cy] of [
+      [0, 0],
+      [w, 0],
+      [0, h],
+      [w, h],
+    ]) {
+      const sx = cx ? -1 : 1;
+      const sy = cy ? -1 : 1;
+      ctx.fillStyle = 'rgba(175, 140, 90, 0.5)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + sx * hem * 4, cy);
+      ctx.lineTo(cx, cy + sy * hem * 4);
+      ctx.fill();
+      ctx.fillStyle = '#b48a3c';
+      ctx.beginPath();
+      ctx.arc(cx + sx * hem * 0.9, cy + sy * hem * 0.9, hem * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5b4126';
+      ctx.beginPath();
+      ctx.arc(cx + sx * hem * 0.9, cy + sy * hem * 0.9, hem * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Reef band with little tied rope points.
+    const ry = h * 0.2;
+    ctx.fillStyle = 'rgba(170, 135, 85, 0.35)';
+    ctx.fillRect(0, ry - 4, w, 8);
+    ctx.strokeStyle = '#8a6a44';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let x = w / 12; x < w; x += w / 12) {
+      ctx.beginPath();
+      ctx.moveTo(x, ry - 5);
+      ctx.quadraticCurveTo(x + 3, ry + 6, x - 1, ry + 13);
       ctx.stroke();
     }
   };
-  const tex = paint(w, h, cloth);
+  const tex = paint(w, h, draw);
   const img = new Image();
   img.onload = () => {
-    const canvas = (tex as CanvasTexture).image as HTMLCanvasElement;
-    const ctx = canvas.getContext('2d')!;
-    const r = Math.min(w, h) * 0.36;
+    const ctx = ((tex as CanvasTexture).image as HTMLCanvasElement).getContext('2d')!;
+    const r = Math.min(w, h) * 0.3;
+    const cx = w / 2;
+    const cy = h * 0.55;
     // A painted ring behind the roundel so it reads as an emblem on cloth, not a sticker.
     ctx.fillStyle = '#f2a13a';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2, r + 5, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
     ctx.fill();
-    ctx.drawImage(img, w / 2 - r, h / 2 - r, r * 2, r * 2);
+    ctx.drawImage(img, cx - r, cy - r, r * 2, r * 2);
+    // Let the cloth show through the paint a little.
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = 0.25;
+    ctx.fillStyle = '#d8c9a8';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 1.08, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
     tex.needsUpdate = true;
   };
   img.src = '/icon-512.png';
@@ -1292,7 +1582,7 @@ function emblem(w: number, h: number, bg: string) {
 
 /** A square sail, bellied forward (towards -z) by the wind. */
 function squareSail(width: number, height: number, map: Texture) {
-  const geo = new PlaneGeometry(width, height, 10, 6);
+  const geo = new PlaneGeometry(width, height, 12, 8);
   const p = geo.attributes.position;
   for (let i = 0; i < p.count; i++) {
     const u = p.getX(i) / (width / 2);
@@ -1304,9 +1594,163 @@ function squareSail(width: number, height: number, map: Texture) {
 }
 
 /**
- * The player's ship: an original chubby cartoon sloop. Teal hull with a gold band, plank deck and railing,
- * stern cabin with round windows, little cannons, a sea-turtle figurehead (Lovina's turtles), two square
- * sails with the BW sun-compass emblem, a crow's nest and a pennant. Bow faces -Z.
+ * Ink outlines (inverted hull): a back-face copy of the mesh with smooth normals, pushed out by `width`.
+ * Only the hero ship gets them, so it pops out of the scene like a character in a cartoon cooking game.
+ */
+const INK = '#1a2c35';
+const inkMats = new Map<number, MeshBasicMaterial>();
+function addInk(mesh: Mesh, width: number) {
+  let mat = inkMats.get(width);
+  if (!mat) {
+    mat = new MeshBasicMaterial({ color: INK, side: BackSide });
+    mat.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n transformed += normal * ${width.toFixed(4)};`);
+    };
+    mat.customProgramCacheKey = () => `ink${width}`;
+    inkMats.set(width, mat);
+  }
+  const g = mesh.geometry.clone();
+  for (const k of Object.keys(g.attributes)) if (k !== 'position') g.deleteAttribute(k);
+  const smooth = mergeVertices(g, 1e-3);
+  smooth.computeVertexNormals();
+  const ink = new Mesh(smooth, mat);
+  ink.castShadow = false;
+  ink.receiveShadow = false;
+  ink.raycast = () => {};
+  mesh.add(ink);
+}
+
+/**
+ * Naga figurehead (the Balinese dragon of temple gates and cremation towers): an S-curved scaly neck with a
+ * flame mane, a gilded crowned head with swept-back horns, open jaws, fangs and whiskers. Faces -z.
+ */
+function naga(inked: (m: Mesh, w: number) => Mesh) {
+  const g = new Group();
+  const scales = scaleTexture();
+  scales.repeat.set(8, 3);
+  const skin = new MeshLambertMaterial({ map: scales });
+  const gold = new MeshLambertMaterial({ color: '#efc04a' });
+  const red = lambert('#d8432f');
+  const orange = lambert('#f2a13a');
+  const green = new MeshLambertMaterial({ color: '#2f9a66' });
+  const white = lambert('#fbf6ea');
+  const black = new MeshBasicMaterial({ color: '#141414' });
+
+  // Neck: a tapering tube along an S-curve.
+  const curve = new CatmullRomCurve3([
+    new Vector3(0, 0, 0.05),
+    new Vector3(0, 0.12, -0.25),
+    new Vector3(0, 0.32, -0.45),
+    new Vector3(0, 0.44, -0.66),
+    new Vector3(0, 0.46, -0.82),
+  ]);
+  const TS = 28;
+  const RS = 10;
+  const neckGeo = new TubeGeometry(curve, TS, 0.15, RS, false);
+  const np = neckGeo.attributes.position;
+  const c = new Vector3();
+  const q = new Vector3();
+  for (let i = 0; i <= TS; i++) {
+    curve.getPointAt(i / TS, c);
+    const k = 1 - 0.38 * (i / TS);
+    for (let j = 0; j <= RS; j++) {
+      const idx = i * (RS + 1) + j;
+      q.fromBufferAttribute(np, idx).sub(c).multiplyScalar(k).add(c);
+      np.setXYZ(idx, q.x, q.y, q.z);
+    }
+  }
+  neckGeo.computeVertexNormals();
+  g.add(inked(new Mesh(neckGeo, skin), 0.022));
+
+  // Flame mane down the back of the neck: red fins with orange tips.
+  const T = new Vector3();
+  for (let i = 1; i <= 7; i++) {
+    const s = 0.1 + i * 0.11;
+    curve.getPointAt(s, c);
+    curve.getTangentAt(s, T);
+    const back = new Vector3(0, -T.z, T.y).normalize(); // the side of the curve facing aft/up
+    const r = 0.15 * (1 - 0.38 * s);
+    const fin = new Mesh(new ConeGeometry(0.06, 0.22 - i * 0.012, 4), i % 2 ? red : orange);
+    fin.scale.set(0.45, 1, 1);
+    fin.position.copy(c).addScaledVector(back, r + 0.06);
+    fin.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), back.clone().addScaledVector(T, -0.6).normalize());
+    g.add(fin);
+  }
+
+  // Head.
+  const head = new Group();
+  const skull = new Mesh(new SphereGeometry(0.17, 16, 12), green);
+  skull.scale.set(1, 0.85, 1.2);
+  const snout = new Mesh(new SphereGeometry(0.12, 14, 10), green);
+  snout.scale.set(0.95, 0.65, 1.45);
+  snout.position.set(0, -0.01, -0.22);
+  const jaw = new Mesh(new SphereGeometry(0.1, 12, 8), green);
+  jaw.scale.set(0.85, 0.4, 1.5);
+  jaw.position.set(0, -0.12, -0.15);
+  jaw.rotation.x = 0.38;
+  const mouth = new Mesh(new SphereGeometry(0.085, 10, 8), lambert('#a8322a'));
+  mouth.scale.set(0.8, 0.5, 1.3);
+  mouth.position.set(0, -0.08, -0.22);
+  const tongue = new Mesh(new BoxGeometry(0.04, 0.015, 0.16), red);
+  tongue.position.set(0, -0.12, -0.33);
+  tongue.rotation.x = 0.35;
+  head.add(inked(skull, 0.02), inked(snout, 0.018), inked(jaw, 0.016), mouth, tongue);
+  // Gilded brow plate and snout ridge.
+  const brow = new Mesh(new BoxGeometry(0.26, 0.04, 0.1), gold);
+  brow.position.set(0, 0.1, -0.08);
+  brow.rotation.x = -0.25;
+  const ridge = new Mesh(new BoxGeometry(0.05, 0.035, 0.22), gold);
+  ridge.position.set(0, 0.07, -0.24);
+  ridge.rotation.x = 0.12;
+  head.add(brow, ridge);
+  for (const s of [-1, 1]) {
+    const fang = new Mesh(new ConeGeometry(0.018, 0.07, 6), white);
+    fang.rotation.x = Math.PI;
+    fang.position.set(s * 0.055, -0.08, -0.31);
+    const eye = new Mesh(new SphereGeometry(0.05, 12, 8), white);
+    eye.position.set(s * 0.1, 0.05, -0.1);
+    const pupil = new Mesh(new SphereGeometry(0.026, 8, 6), black);
+    pupil.position.set(s * 0.125, 0.055, -0.135);
+    const nostril = new Mesh(new SphereGeometry(0.016, 6, 4), black);
+    nostril.position.set(s * 0.04, 0.03, -0.38);
+    // Horns swept back and up.
+    const horn = new Mesh(new ConeGeometry(0.04, 0.34, 8), gold);
+    horn.position.set(s * 0.08, 0.17, 0.08);
+    horn.rotation.set(1.05, 0, s * -0.25);
+    // Ear frills.
+    const frill = new Mesh(new ConeGeometry(0.06, 0.2, 4), red);
+    frill.scale.set(0.4, 1, 1);
+    frill.position.set(s * 0.17, 0.0, 0.06);
+    frill.rotation.set(1.2, 0, s * -0.9);
+    // Whiskers curling out and back.
+    const whisker = new Mesh(
+      new TubeGeometry(new CatmullRomCurve3([new Vector3(s * 0.08, -0.02, -0.34), new Vector3(s * 0.2, -0.04, -0.3), new Vector3(s * 0.3, 0.02, -0.18), new Vector3(s * 0.33, 0.1, -0.1)]), 12, 0.011, 4),
+      gold,
+    );
+    head.add(fang, eye, pupil, nostril, inked(horn, 0.012), frill, whisker);
+  }
+  // Crown (gelungan): five gold spikes with a red jewel.
+  for (let i = -2; i <= 2; i++) {
+    const spike = new Mesh(new ConeGeometry(0.025, 0.12 - Math.abs(i) * 0.02, 5), gold);
+    spike.position.set(i * 0.035, 0.17, -0.02 + Math.abs(i) * 0.02);
+    spike.rotation.x = -0.2;
+    head.add(spike);
+  }
+  const jewel = new Mesh(new SphereGeometry(0.03, 10, 8), lambert('#d8432f'));
+  jewel.position.set(0, 0.14, -0.1);
+  head.add(jewel);
+
+  head.position.copy(curve.getPointAt(1)).add(new Vector3(0, 0.04, -0.05));
+  head.rotation.x = 0.12;
+  g.add(head);
+  return g;
+}
+
+/**
+ * The player's ship: an original chubby cartoon sloop, painted like a hand-made toy. Teal hull with chipped
+ * paint and a gilded strake, a plank deck, railing and rigging, a little stern house with a tiled roof, barrels
+ * and rope, cannons, a naga figurehead, two hemmed square sails with the owner's emblem, a crow's nest and the
+ * Indonesian flag. Ink outlines make it read clearly against the sea. Bow faces -Z.
  */
 export function createShip() {
   const t = textures();
@@ -1315,40 +1759,72 @@ export function createShip() {
   root.add(body);
   const wood = new MeshLambertMaterial({ color: '#7a4f2c', map: t.grain });
   const dark = new MeshLambertMaterial({ color: '#4a2f1b', map: t.grain });
+  const rope = new MeshLambertMaterial({ color: '#3d2a19' });
   const gold = lambert('#e9b649');
+  const inks: [Mesh, number][] = [];
+  const inked = (m: Mesh, w: number) => {
+    inks.push([m, w]);
+    return m;
+  };
 
   // Hull: a sphere reshaped into a round-bellied hull, flat deck on top, bow and stern raised.
   const DECK = 0.42;
-  const hullShape = (x: number, y: number, z: number) => {
-    const rise = z < 0 ? 0.35 * z ** 4 : 0.5 * z ** 4; // the stern rises a little more (the cabin sits there)
-    return new Vector3(x * 1.08 * (1 - 0.3 * z * z), Math.min(y, DECK) * 0.95 + rise, z * 2.5);
+  const rise = (z: number) => (z < 0 ? 0.35 * z ** 4 : 0.5 * z ** 4); // the stern rises a little more
+  const hullShape = (x: number, y: number, z: number) => new Vector3(x * 1.08 * (1 - 0.3 * z * z), Math.min(y, DECK) * 0.95 + rise(z), z * 2.5);
+  const ring = Math.sqrt(1 - DECK * DECK);
+  /** Deck height and half-width at a deck position (z in world units). */
+  const deckAt = (z: number) => {
+    const zn = z / 2.5;
+    return { y: DECK * 0.95 + rise(zn), half: Math.sqrt(Math.max(0, ring * ring - zn * zn)) * 1.08 * (1 - 0.3 * zn * zn) };
   };
-  const hullGeo = new SphereGeometry(1, 36, 18);
+  const hullGeo = new SphereGeometry(1, 48, 24);
   const p = hullGeo.attributes.position;
-  const cols: number[] = [];
-  const c = new Color();
-  const band = (y: number) => {
-    if (y >= DECK) return '#9a6a3e'; // deck planks
-    if (y >= 0.3) return '#f3ead6';
-    if (y >= 0.2) return '#e9b649';
-    if (y >= -0.25) return '#1f8a8a';
-    if (y >= -0.33) return '#f3ead6';
-    return '#28404f';
-  };
+  const ao: number[] = [];
   const v = new Vector3();
   for (let i = 0; i < p.count; i++) {
     const y = p.getY(i);
-    c.set(band(y));
-    cols.push(c.r, c.g, c.b);
+    // Baked light: darker towards the keel, a bright lip just under the rail (painted-toy look).
+    const k = 0.62 + 0.38 * smoothstep(-0.95, 0.3, y) + (y > 0.3 && y < 0.42 ? 0.06 : 0);
+    ao.push(k, k, k * 0.98);
     v.copy(hullShape(p.getX(i), y, p.getZ(i)));
     p.setXYZ(i, v.x, v.y, v.z);
   }
-  hullGeo.setAttribute('color', new Float32BufferAttribute(cols, 3));
+  hullGeo.setAttribute('color', new Float32BufferAttribute(ao, 3));
   hullGeo.computeVertexNormals();
-  body.add(new Mesh(hullGeo, new MeshLambertMaterial({ vertexColors: true, map: t.grain })));
+  body.add(inked(new Mesh(hullGeo, new MeshLambertMaterial({ vertexColors: true, map: hullTexture() })), 0.035));
+
+  // Plank deck: a grid that follows the deck outline and the raised bow and stern.
+  {
+    const NX = 8;
+    const NZ = 40;
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    for (let j = 0; j <= NZ; j++) {
+      const z = (-1 + (2 * j) / NZ) * ring * 0.99 * 2.5;
+      const d = deckAt(z);
+      for (let i = 0; i <= NX; i++) {
+        const x = (-1 + (2 * i) / NX) * d.half * 0.985;
+        pos.push(x, d.y + 0.012, z);
+        uv.push(x * 1.4 + 0.5, z * 0.45);
+      }
+    }
+    for (let j = 0; j < NZ; j++)
+      for (let i = 0; i < NX; i++) {
+        const a = j * (NX + 1) + i;
+        const b = a + NX + 1;
+        idx.push(a, b, a + 1, b, b + 1, a + 1);
+      }
+    const deckGeo = new BufferGeometry();
+    deckGeo.setAttribute('position', new Float32BufferAttribute(pos, 3));
+    deckGeo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+    deckGeo.setIndex(idx);
+    deckGeo.computeVertexNormals();
+    const deck = new Mesh(deckGeo, new MeshLambertMaterial({ map: deckTexture(), side: DoubleSide }));
+    body.add(deck);
+  }
 
   // Railing along the deck edge, with posts.
-  const ring = Math.sqrt(1 - DECK * DECK);
   const railPts: Vector3[] = [];
   for (let i = 0; i < 40; i++) {
     const a = (i / 40) * Math.PI * 2;
@@ -1357,78 +1833,191 @@ export function createShip() {
     if (i % 5 === 0) body.add(beam(q, q.clone().setY(q.y + 0.32), 0.035, dark, 4));
   }
   const rail = new CatmullRomCurve3(railPts.map((q) => q.clone().setY(q.y + 0.32)), true);
-  body.add(new Mesh(new TubeGeometry(rail, 80, 0.05, 5, true), dark));
+  body.add(inked(new Mesh(new TubeGeometry(rail, 80, 0.05, 6, true), dark), 0.018));
 
-  // Stern cabin with a roof deck and round windows (facing aft, +z).
+  // Stern house: board walls sunk into the deck (no gap underneath), a gabled terracotta roof, round windows
+  // facing aft and a door facing forward. Sized to sit inside the deck outline, so nothing hangs over the side.
   const cabin = new Group();
-  const walls = new Mesh(new BoxGeometry(1.35, 0.7, 0.95), new MeshLambertMaterial({ color: '#f3ead6', map: t.grain }));
-  walls.position.y = 0.35;
-  const roof = new Mesh(new BoxGeometry(1.55, 0.12, 1.15), wood);
-  roof.position.y = 0.76;
-  cabin.add(walls, roof);
-  for (const x of [-0.35, 0.35]) {
-    const win = new Mesh(new CircleGeometry(0.15, 14), new MeshBasicMaterial({ color: '#ffd97a' }));
-    win.position.set(x, 0.38, 0.48);
-    const frame = new Mesh(new TubeGeometry(new CatmullRomCurve3(Array.from({ length: 12 }, (_, i) => new Vector3(Math.cos((i / 12) * Math.PI * 2) * 0.16, Math.sin((i / 12) * Math.PI * 2) * 0.16, 0)), true), 16, 0.03, 4, true), gold);
+  const CZ = 1.2; // centre, fore-aft
+  const CD = 0.82; // depth
+  const CW = 2 * Math.min(deckAt(CZ - CD / 2).half, deckAt(CZ + CD / 2).half) - 0.12;
+  const floor = deckAt(CZ - CD / 2).y; // the lower (forward) end of the deck under the house
+  const WALL = 0.62;
+  const boards = boardTexture();
+  boards.repeat.set(2, 1);
+  const wallMat = new MeshLambertMaterial({ map: boards });
+  const walls = new Mesh(new BoxGeometry(CW, WALL + 0.25, CD), wallMat);
+  walls.position.y = (WALL - 0.25) / 2;
+  cabin.add(inked(walls, 0.025));
+  // Corner posts.
+  for (const sx of [-1, 1])
+    for (const sz of [-1, 1]) {
+      const post = new Mesh(new BoxGeometry(0.08, WALL + 0.02, 0.08), dark);
+      post.position.set((sx * CW) / 2, WALL / 2, (sz * CD) / 2);
+      cabin.add(post);
+    }
+  // Gable roof: two tiled slabs on a ridge, with board-filled gables.
+  const RH = 0.36;
+  const slope = Math.atan2(RH, CW / 2 + 0.1);
+  const slab = Math.hypot(RH, CW / 2 + 0.1) + 0.06;
+  const tiles = tileTexture();
+  tiles.repeat.set(2.5, 2);
+  const roofMat = new MeshLambertMaterial({ map: tiles });
+  for (const s of [-1, 1]) {
+    const r = new Mesh(new BoxGeometry(slab, 0.07, CD + 0.28), roofMat);
+    r.rotation.z = -s * slope;
+    r.position.set((s * slab * Math.cos(slope)) / 2, WALL + RH / 2 + 0.03, 0);
+    cabin.add(inked(r, 0.02));
+  }
+  const gableShape = new Shape([new Vector2(-CW / 2, 0), new Vector2(CW / 2, 0), new Vector2(0, RH)]);
+  for (const s of [-1, 1]) {
+    const gab = new Mesh(new ShapeGeometry(gableShape), new MeshLambertMaterial({ map: boards, side: DoubleSide }));
+    gab.position.set(0, WALL, (s * CD) / 2);
+    cabin.add(gab);
+  }
+  const ridgeBeam = new Mesh(new BoxGeometry(0.07, 0.07, CD + 0.34), dark);
+  ridgeBeam.position.y = WALL + RH + 0.04;
+  cabin.add(ridgeBeam);
+  // Round windows on the stern wall.
+  for (const x of [-CW * 0.25, CW * 0.25]) {
+    const win = new Mesh(new CircleGeometry(0.11, 16), new MeshBasicMaterial({ color: '#ffd97a' }));
+    win.position.set(x, WALL * 0.55, CD / 2 + 0.01);
+    const frame = new Mesh(new TorusGeometry(0.12, 0.025, 6, 18), gold);
     frame.position.copy(win.position);
     cabin.add(win, frame);
   }
-  const door = new Mesh(new BoxGeometry(0.34, 0.5, 0.04), dark);
-  door.position.set(0, 0.27, -0.49);
-  cabin.add(door);
-  cabin.position.set(0, hullShape(0, DECK, 0.62).y, 1.55);
+  // Door with a little porthole, facing the mast.
+  const door = new Mesh(new BoxGeometry(0.3, 0.48, 0.04), dark);
+  door.position.set(0, 0.24, -CD / 2 - 0.02);
+  const doorWin = new Mesh(new CircleGeometry(0.05, 12), new MeshBasicMaterial({ color: '#ffd97a' }));
+  doorWin.position.set(0, 0.34, -CD / 2 - 0.045);
+  doorWin.rotation.y = Math.PI;
+  cabin.add(door, doorWin);
+  // Lifebuoys on the side walls, red and white.
+  const buoyGeo = new TorusGeometry(0.15, 0.045, 8, 20);
+  {
+    const bc: number[] = [];
+    const bp = buoyGeo.attributes.position;
+    const cr = new Color('#d8432f');
+    const cw = new Color('#fbf6ea');
+    for (let i = 0; i < bp.count; i++) {
+      const a = Math.atan2(bp.getY(i), bp.getX(i));
+      const col = Math.floor(((a + Math.PI) / (Math.PI * 2)) * 8) % 2 ? cr : cw;
+      bc.push(col.r, col.g, col.b);
+    }
+    buoyGeo.setAttribute('color', new Float32BufferAttribute(bc, 3));
+  }
+  for (const s of [-1, 1]) {
+    const buoy = new Mesh(buoyGeo, new MeshLambertMaterial({ vertexColors: true }));
+    buoy.position.set((s * CW) / 2 + s * 0.05, WALL * 0.5, 0);
+    buoy.rotation.y = Math.PI / 2;
+    cabin.add(inked(buoy, 0.012));
+  }
+  cabin.position.set(0, floor, CZ);
   body.add(cabin);
-  // Stern lantern.
-  const lantern = new Mesh(new SphereGeometry(0.12, 10, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
-  lantern.position.set(0, cabin.position.y + 1.05, 2.05);
-  body.add(lantern, beam(new Vector3(0, cabin.position.y + 0.8, 2.0), new Vector3(0, cabin.position.y + 1.0, 2.05), 0.025, dark, 4));
+  // Stern lantern on a bracket.
+  const lanternZ = CZ + CD / 2 + 0.28;
+  const lanternBase = deckAt(lanternZ).y + 0.3;
+  const lantern = new Mesh(new SphereGeometry(0.11, 12, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
+  lantern.position.set(0, lanternBase + 0.62, lanternZ + 0.1);
+  const lanternCap = new Mesh(new ConeGeometry(0.13, 0.12, 6), dark);
+  lanternCap.position.set(0, lanternBase + 0.76, lanternZ + 0.1);
+  body.add(lantern, lanternCap, beam(new Vector3(0, lanternBase, lanternZ), new Vector3(0, lanternBase + 0.82, lanternZ + 0.1), 0.025, dark, 4));
 
   // Little cannons poking out of both sides.
   for (const side of [-1, 1])
     for (const z of [-0.7, 0.35]) {
       const x = hullShape(side, 0.25, z / 2.5).x * 0.98;
-      const barrel = new Mesh(new CylinderGeometry(0.07, 0.09, 0.42, 8), lambert('#2b2b30'));
+      const barrel = new Mesh(new CylinderGeometry(0.07, 0.09, 0.42, 10), lambert('#2b2b30'));
       barrel.rotation.z = (side * Math.PI) / 2;
       barrel.position.set(x + side * 0.1, 0.42, z);
-      const port = new Mesh(new CircleGeometry(0.13, 10), lambert('#173447'));
+      const muzzle = new Mesh(new TorusGeometry(0.075, 0.022, 6, 12), gold);
+      muzzle.rotation.y = Math.PI / 2;
+      muzzle.position.set(x + side * 0.3, 0.42, z);
+      const port = new Mesh(new CircleGeometry(0.13, 12), lambert('#173447'));
       port.position.set(x - side * 0.02, 0.42, z);
       port.rotation.y = (side * Math.PI) / 2;
-      body.add(port, barrel);
+      body.add(port, inked(barrel, 0.015), muzzle);
     }
 
-  // Bowsprit and a sea-turtle figurehead.
-  const bowTip = hullShape(0, DECK, -1);
-  body.add(beam(new Vector3(0, bowTip.y - 0.05, bowTip.z + 0.3), new Vector3(0, bowTip.y + 0.55, bowTip.z - 1.1), 0.06, wood));
-  const turtle = new Group();
-  const shell = new Mesh(new SphereGeometry(0.34, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), new MeshLambertMaterial({ color: '#3f8f5a', flatShading: true }));
-  shell.scale.set(1, 0.7, 1.2);
-  const plate = new Mesh(new CircleGeometry(0.34, 12), lambert('#e9d9a6'));
-  plate.rotation.x = Math.PI / 2;
-  plate.scale.set(1, 1.2, 1);
-  const head = new Mesh(new SphereGeometry(0.15, 10, 8), lambert('#79b86a'));
-  head.position.set(0, 0.05, -0.47);
-  turtle.add(shell, plate, head);
-  for (const s2 of [-1, 1]) {
-    const flipper = new Mesh(new BoxGeometry(0.34, 0.04, 0.14), lambert('#79b86a'));
-    flipper.position.set(s2 * 0.36, 0.02, -0.18);
-    flipper.rotation.y = s2 * -0.5;
-    turtle.add(flipper);
-    const eye = new Mesh(new SphereGeometry(0.035, 6, 4), new MeshBasicMaterial({ color: '#141414' }));
-    eye.position.set(s2 * 0.08, 0.1, -0.58);
-    turtle.add(eye);
+  // Deck cargo: two hooped barrels, a crate and a coil of rope.
+  const staveProfile = Array.from({ length: 9 }, (_, i) => {
+    const y = i / 8;
+    return new Vector2(0.15 + 0.04 * Math.sin(y * Math.PI), y * 0.4 - 0.2);
+  });
+  const barrelGeo = new LatheGeometry(staveProfile, 14);
+  const barrelMat = new MeshLambertMaterial({ color: '#9a6a3e', map: t.grain });
+  const hoopMat = lambert('#3a3a40');
+  for (const [x, z] of [
+    [0.42, 0.35],
+    [-0.45, 0.5],
+  ]) {
+    const d = deckAt(z);
+    const b = new Group();
+    b.add(inked(new Mesh(barrelGeo, barrelMat), 0.014));
+    const lid = new Mesh(new CircleGeometry(0.15, 14), dark);
+    lid.rotation.x = -Math.PI / 2;
+    lid.position.y = 0.2;
+    b.add(lid);
+    for (const y of [-0.12, 0.12]) {
+      const hoop = new Mesh(new TorusGeometry(0.18, 0.014, 4, 18), hoopMat);
+      hoop.rotation.x = Math.PI / 2;
+      hoop.position.y = y;
+      b.add(hoop);
+    }
+    b.position.set(x, d.y + 0.2, z);
+    b.rotation.y = x * 3;
+    body.add(b);
   }
-  turtle.rotation.x = -0.55;
-  turtle.position.set(0, bowTip.y + 0.05, bowTip.z - 0.1);
-  body.add(turtle);
+  {
+    const z = -1.2;
+    const d = deckAt(z);
+    const crate = new Mesh(new BoxGeometry(0.34, 0.3, 0.34), new MeshLambertMaterial({ map: t.wood }));
+    crate.position.set(-0.32, d.y + 0.15, z);
+    crate.rotation.y = 0.4;
+    body.add(inked(crate, 0.014));
+    const coil = new Mesh(new TorusGeometry(0.13, 0.04, 6, 16), lambert('#c9a46a'));
+    coil.rotation.x = Math.PI / 2;
+    coil.position.set(0.35, d.y + 0.04, z + 0.1);
+    body.add(coil);
+  }
 
-  // Mast, crow's nest, yards, two square sails and a pennant. The sail group turns as the yards are braced.
+  // Bowsprit and the naga figurehead.
+  const bowTip = hullShape(0, DECK, -1);
+  const spritA = new Vector3(0, bowTip.y + 0.15, bowTip.z + 0.3);
+  const spritB = new Vector3(0, bowTip.y + 0.78, bowTip.z - 1.15);
+  body.add(inked(beam(spritA, spritB, 0.06, wood, 8), 0.015));
+  const figure = naga(inked);
+  figure.position.set(0, bowTip.y - 0.52, bowTip.z + 0.22);
+  body.add(figure);
+
+  // Mast with gilded bands, crow's nest, yards, two square sails and the flag. The sail group turns as the yards are braced.
   const mastZ = -0.35;
-  const deckY = hullShape(0, DECK, mastZ / 2.5).y;
-  body.add(beam(new Vector3(0, deckY, mastZ), new Vector3(0, deckY + 5, mastZ), 0.09, wood, 8));
-  const nest = new Mesh(new CylinderGeometry(0.36, 0.28, 0.32, 12, 1, true), new MeshLambertMaterial({ color: '#7a4f2c', map: t.grain, side: DoubleSide }));
+  const deckY = deckAt(mastZ).y;
+  body.add(inked(beam(new Vector3(0, deckY - 0.05, mastZ), new Vector3(0, deckY + 5, mastZ), 0.09, wood, 10), 0.02));
+  for (const y of [0.35, 1.0, 2.75, 3.75]) {
+    const band = new Mesh(new CylinderGeometry(0.105, 0.105, 0.06, 10), gold);
+    band.position.set(0, deckY + y, mastZ);
+    body.add(band);
+  }
+  const nest = new Mesh(new CylinderGeometry(0.36, 0.28, 0.32, 14, 1, true), new MeshLambertMaterial({ color: '#7a4f2c', map: t.grain, side: DoubleSide }));
   nest.position.set(0, deckY + 4.1, mastZ);
-  body.add(nest);
-  const sailMap = emblem(256, 192, '#f6efdc');
+  const nestRim = new Mesh(new TorusGeometry(0.36, 0.03, 6, 20), dark);
+  nestRim.rotation.x = Math.PI / 2;
+  nestRim.position.set(0, deckY + 4.26, mastZ);
+  body.add(inked(nest, 0.018), nestRim);
+
+  // Standing rigging: shrouds from the mast to the rails (behind the sails), and a forestay to the bowsprit.
+  const shroudTop = new Vector3(0, deckY + 3.95, mastZ);
+  for (const s of [-1, 1])
+    for (const dz of [0.15, 0.45, 0.75]) {
+      const z = mastZ + dz;
+      const d = deckAt(z);
+      body.add(beam(shroudTop, new Vector3(s * d.half * 0.95, d.y + 0.32, z), 0.012, rope, 3));
+    }
+  body.add(beam(new Vector3(0, deckY + 4.85, mastZ), spritB, 0.013, rope, 3));
+
+  const sailMap = sailCloth(512, 384);
   const sails = new Group();
   const lower = squareSail(2.9, 1.7, sailMap);
   lower.position.y = deckY + 1.75;
@@ -1439,8 +2028,14 @@ export function createShip() {
     [deckY + 2.62, 3.1],
     [deckY + 0.95, 3.0],
     [deckY + 3.95, 2.4],
-  ] as const)
-    sails.add(beam(new Vector3(-w / 2, y, 0), new Vector3(w / 2, y, 0), 0.045, dark));
+  ] as const) {
+    sails.add(inked(beam(new Vector3(-w / 2, y, 0), new Vector3(w / 2, y, 0), 0.045, dark, 6), 0.012));
+    for (const s of [-1, 1]) {
+      const tip = new Mesh(new SphereGeometry(0.055, 8, 6), gold);
+      tip.position.set((s * w) / 2, y, 0);
+      sails.add(tip);
+    }
+  }
   // Indonesian flag (Sang Saka Merah Putih): red over white, 3:2, flying from a staff on top of the mast.
   // The staff carries a gold finial; the cloth is lashed to it along its whole hoist and waves in the wind.
   const staffBase = deckY + 4.95;
@@ -1482,7 +2077,133 @@ export function createShip() {
 
   texturize(root, 1.6, 0.26, 3);
   shadows(root);
+  for (const [m, w] of inks) addInk(m, w);
   return { root, body, sail: sails, waveFlag };
+}
+
+// ---------------------------------------------------------------- sky (same look as the share poster)
+
+/**
+ * Soft cartoon cumulus painted on a canvas, exactly like the poster's clouds: shaded puffs lit from the upper
+ * left on a blue-grey belly, the lower part tinted by the sea, edges softened.
+ */
+function cloudTexture(seed: number) {
+  const W = 512;
+  const H = 288;
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d')!;
+  const x = W / 2;
+  const y = H * 0.56;
+  const R0 = 92;
+  const jitter = (i: number) => (hash2(i, seed, 61) - 0.5) * 0.22;
+  const puffs = [
+    [-1.35, 0.25, 0.5],
+    [-0.75, -0.05, 0.72],
+    [0.0, -0.38, 0.92],
+    [0.78, -0.12, 0.74],
+    [1.35, 0.22, 0.52],
+    [-0.3, 0.28, 0.62],
+    [0.5, 0.3, 0.6],
+  ].map(([px, py, r], i) => [px + jitter(i), py + jitter(i + 9), r * (1 + jitter(i + 19))]);
+  g.filter = 'blur(2px)';
+  g.fillStyle = '#bcd6e8';
+  g.beginPath();
+  g.ellipse(x, y + R0 * 0.42, R0 * 1.75, R0 * 0.42, 0, 0, Math.PI * 2);
+  g.fill();
+  for (const [px, py, r] of puffs) {
+    const cx = x + px * R0;
+    const cy = y + py * R0;
+    const rr = r * R0;
+    const gg = g.createRadialGradient(cx - rr * 0.35, cy - rr * 0.45, rr * 0.08, cx, cy + rr * 0.1, rr * 1.02);
+    gg.addColorStop(0, '#ffffff');
+    gg.addColorStop(0.55, '#f7fbfd');
+    gg.addColorStop(0.85, '#dfecf5');
+    gg.addColorStop(1, '#c9deec');
+    g.fillStyle = gg;
+    g.beginPath();
+    g.arc(cx, cy, rr, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.filter = 'none';
+  g.globalCompositeOperation = 'source-atop';
+  const bel = g.createLinearGradient(0, y - R0 * 0.1, 0, y + R0 * 0.85);
+  bel.addColorStop(0, 'rgba(150,190,215,0)');
+  bel.addColorStop(1, 'rgba(150,190,215,0.55)');
+  g.fillStyle = bel;
+  g.fillRect(0, y - R0 * 0.1, W, R0);
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  return t;
+}
+
+/**
+ * The sky dome: deep blue overhead fading through light blue into the fog colour at the horizon (so distant
+ * islands and the sea melt into it), with a ring of soft cumulus. It follows the camera, so it is always "far".
+ * `setStorm(color, k)` greys it out towards the storm colour.
+ */
+export function createSky(horizon: string) {
+  const uniforms = {
+    uTop: { value: new Color('#2f9fe0') },
+    uMid: { value: new Color('#7fcdef') },
+    uHorizon: { value: new Color(horizon) },
+    uStorm: { value: new Color('#46505b') },
+    uStormK: { value: 0 },
+  };
+  const dome = new Mesh(
+    new SphereGeometry(380, 32, 16),
+    new ShaderMaterial({
+      uniforms,
+      side: BackSide,
+      depthWrite: false,
+      fog: false,
+      vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: `
+        uniform vec3 uTop, uMid, uHorizon, uStorm; uniform float uStormK; varying vec3 vDir;
+        void main() {
+          float h = vDir.y;
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.2, h));
+          col = mix(col, uTop, smoothstep(0.16, 0.62, h));
+          col = mix(col, uStorm, uStormK);
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    }),
+  );
+  dome.renderOrder = -2;
+  dome.frustumCulled = false;
+  const group = new Group();
+  group.add(dome);
+  const clouds = new Group();
+  const tex = [0, 1, 2].map(cloudTexture);
+  const mats = tex.map((map) => new SpriteMaterial({ map, fog: false, depthWrite: false, transparent: true }));
+  const N = 14;
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2 + (hash2(i, 3, 71) - 0.5) * 0.35;
+    const elev = 0.07 + hash2(i, 5, 71) * 0.2; // radians above the horizon
+    const dist = 300;
+    const s = new Sprite(mats[i % 3]);
+    const size = 70 + hash2(i, 7, 71) * 60;
+    s.scale.set(size, size * (288 / 512), 1);
+    s.position.set(Math.cos(a) * Math.cos(elev) * dist, Math.sin(elev) * dist, Math.sin(a) * Math.cos(elev) * dist);
+    s.renderOrder = -1;
+    s.userData.sky = true;
+    clouds.add(s);
+  }
+  group.add(clouds);
+  const white = new Color('#ffffff');
+  return {
+    group,
+    update(cameraPos: Vector3, dt: number) {
+      group.position.copy(cameraPos);
+      clouds.rotation.y += dt * 0.004; // slow drift
+    },
+    setStorm(k: number) {
+      uniforms.uStormK.value = k;
+      for (const m of mats) m.color.copy(white).lerp(uniforms.uStorm.value, k * 0.8);
+    },
+  };
 }
 
 export function createBlobShadow() {
@@ -1547,6 +2268,41 @@ export function createWake(max = 120) {
 
 // ---------------------------------------------------------------- name monument
 
+let monumentFontCache: Font | null = null;
+/** Cinzel Bold capitals (SIL OFL), pre-converted by scripts/make-monument-font.mjs. */
+const monumentFont = () => (monumentFontCache ??= new Font(monumentFontData as never));
+
+/**
+ * Paints `text` in the monument font on a canvas, centred on (cx, cy) with capitals `cap` px tall, shrunk to
+ * fit `maxW`, letter-spaced like an inscription. `dy` nudges it vertically (for carved shadow/highlight passes).
+ */
+function inscribe(ctx: CanvasRenderingContext2D, text: string, cx: number, cy: number, cap: number, maxW: number, dy = 0) {
+  const font = monumentFont();
+  const em = cap / 0.7;
+  const track = 0.12;
+  const advance = (ch: string) => ((font.data.glyphs[ch] ?? font.data.glyphs[' ']).ha / 1000 + track) * em;
+  let total = 0;
+  for (const ch of text) total += advance(ch);
+  total -= track * em;
+  const k = Math.min(1, maxW / total);
+  ctx.save();
+  ctx.translate(cx - (total * k) / 2, cy + (cap * k) / 2 + dy);
+  ctx.scale(k, -k); // font units are y-up
+  ctx.beginPath();
+  let pen = 0;
+  for (const ch of text) {
+    for (const shape of font.generateShapes(ch, em)) {
+      for (const path of [shape, ...shape.holes]) {
+        path.getPoints(6).forEach((pt, i) => (i ? ctx.lineTo(pen + pt.x, pt.y) : ctx.moveTo(pen + pt.x, pt.y)));
+        ctx.closePath();
+      }
+    }
+    pen += advance(ch);
+  }
+  ctx.fill('evenodd');
+  ctx.restore();
+}
+
 /**
  * "BAGUS WEDANTA" as chunky block letters (one instanced draw call, sampled from canvas text) standing on a
  * mossy stone plinth in the sea, flanked by two candi-style pillars with lanterns, and a wooden plaque with
@@ -1556,53 +2312,46 @@ export function createMonument(name: string, role: string) {
   const t = textures();
   const group = new Group();
 
-  // Sample the name into a voxel grid.
-  const H = 26;
-  const cv = document.createElement('canvas');
-  const ctx = cv.getContext('2d', { willReadFrequently: true })!;
-  ctx.font = `900 ${H}px system-ui, "Segoe UI", sans-serif`;
-  const W = Math.ceil(ctx.measureText(name).width) + 4;
-  cv.width = W;
-  cv.height = H + 6;
-  ctx.font = `900 ${H}px system-ui, "Segoe UI", sans-serif`;
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = '#000';
-  ctx.fillText(name, 2, 2);
-  const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
-  const cells: [number, number][] = [];
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (let y = 0; y < cv.height; y++)
-    for (let x = 0; x < cv.width; x++)
-      if (data[(y * cv.width + x) * 4 + 3] > 110) {
-        cells.push([x, y]);
-        minY = Math.min(minY, y);
-        maxY = Math.max(maxY, y);
-      }
-  const VOX = 0.15;
-  const width = cv.width * VOX;
-  const letters = new InstancedMesh(new BoxGeometry(VOX, VOX, VOX * 6), new MeshLambertMaterial({ map: t.grain }), cells.length);
-  const o = new Object3D();
-  const c = new Color();
-  // One colour per word, like painted wooden letters: warm red, then teal; cream faces on the caps.
-  const firstWord = name.indexOf(' ') > 0 ? ctx.measureText(name.slice(0, name.indexOf(' '))).width + 2 : Infinity;
-  const red = new Color('#e0553a');
-  const teal = new Color('#1f8f8c');
-  const cream = new Color('#fbefd2');
+  // Inscription lettering like a tugu: Cinzel Bold capitals, extruded with a chiselled bevel. The face is pale
+  // limestone, the chamfer is gilded (catches the sun like gold leaf) and the deep sides are warm sandstone.
+  const CAP = 2.75; // cap height in world units
+  const EM = CAP / 0.7; // Cinzel capitals are ~0.7 em tall
   const plinthTop = 1.15;
-  cells.forEach(([x, y], i) => {
-    const h = (maxY - y) / (maxY - minY); // 0 bottom .. 1 top
-    o.position.set(x * VOX - width / 2, plinthTop + (maxY - y) * VOX + VOX / 2, 0);
-    o.updateMatrix();
-    letters.setMatrixAt(i, o.matrix);
-    c.copy(firstWord === Infinity ? teal : x < firstWord ? red : teal);
-    if (h > 0.9) c.lerp(cream, 0.75); // painted caps
-    else c.multiplyScalar(0.85 + 0.25 * h); // a little darker towards the base
-    const k = 0.9 + 0.16 * noise2(x * 0.35, y * 0.35, 21);
-    letters.setColorAt(i, c.multiplyScalar(k));
-  });
-  letters.castShadow = true;
-  letters.receiveShadow = true;
+  const font = monumentFont();
+  const tracking = 0.035; // extra space between letters, in em
+  const glyphGeos: BufferGeometry[] = [];
+  let pen = 0;
+  for (const ch of name.toUpperCase()) {
+    const g = font.data.glyphs[ch] ?? font.data.glyphs[' '];
+    const shapes = font.generateShapes(ch, EM);
+    if (shapes.length) {
+      const geo = new ExtrudeGeometry(shapes, { depth: 0.75, curveSegments: 5, bevelEnabled: true, bevelThickness: 0.14, bevelSize: 0.09, bevelSegments: 1 });
+      geo.translate(pen, 0, -0.45);
+      glyphGeos.push(geo.index ? geo.toNonIndexed() : geo);
+    }
+    pen += (g.ha / 1000 + tracking) * EM;
+  }
+  const lettersGeo = mergeGeometries(glyphGeos)!;
+  lettersGeo.deleteAttribute('uv');
+  lettersGeo.computeBoundingBox();
+  const bb = lettersGeo.boundingBox!;
+  lettersGeo.translate(-(bb.min.x + bb.max.x) / 2, plinthTop - bb.min.y + 0.02, 0);
+  lettersGeo.computeVertexNormals();
+  const width = bb.max.x - bb.min.x;
+  {
+    const nor = lettersGeo.attributes.normal;
+    const face = new Color('#fbf1da');
+    const gild = new Color('#e8b54a');
+    const side = new Color('#b8875a');
+    const col: number[] = [];
+    for (let i = 0; i < nor.count; i++) {
+      const nz = nor.getZ(i);
+      const c = nz > 0.97 ? face : nz > 0.15 ? gild : side;
+      col.push(c.r, c.g, c.b);
+    }
+    lettersGeo.setAttribute('color', new Float32BufferAttribute(col, 3));
+  }
+  const letters = new Mesh(lettersGeo, new MeshLambertMaterial({ vertexColors: true, map: t.grain }));
   group.add(letters);
 
   // Plinth: a long stone slab with a mossy top, sitting in the water.
@@ -1648,13 +2397,13 @@ export function createMonument(name: string, role: string) {
     p.fillRect(0, 0, 1024, 128);
     p.fillStyle = 'rgba(0,0,0,0.14)';
     for (let yy = 0; yy < 128; yy += 32) p.fillRect(0, yy, 1024, 3);
-    p.fillStyle = '#fbefd2';
-    let size = 64;
-    do p.font = `800 ${size--}px system-ui, "Segoe UI", sans-serif`;
-    while (p.measureText(role.toUpperCase()).width > 940);
-    p.textAlign = 'center';
-    p.textBaseline = 'middle';
-    p.fillText(role.toUpperCase(), 512, 68);
+    // Carved letters: a dark cut, a lit lower lip, then the gilded face, all in the monument's Cinzel.
+    p.fillStyle = 'rgba(40, 22, 10, 0.75)';
+    inscribe(p, role.toUpperCase(), 512, 66, 60, 940, -2);
+    p.fillStyle = 'rgba(255, 230, 170, 0.35)';
+    inscribe(p, role.toUpperCase(), 512, 66, 60, 940, 2);
+    p.fillStyle = '#f3d27a';
+    inscribe(p, role.toUpperCase(), 512, 66, 60, 940, 0);
   });
   // Stands clear of the slab (it used to cut into the stone) and well above the waves, on two posts behind it.
   const plaque = new Mesh(new BoxGeometry(11, 1.35, 0.14), [wood(), wood(), wood(), wood(), new MeshLambertMaterial({ map: plaqueTex }), wood()]);
