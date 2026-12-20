@@ -4,6 +4,8 @@
  * sun glitter, fresnel, caustics, cloud shadows and wind ripples. One draw call.
  */
 import { Color, DataTexture, LinearFilter, Mesh, PlaneGeometry, RedFormat, ShaderMaterial, UnsignedByteType, Vector3 } from 'three';
+import { AIR_GLSL, SUN_DIR } from './air';
+import { QUALITY } from './quality';
 import { blobRadius, type BlobCollider, type CircleCollider } from './sim';
 
 /** Distances are stored up to this many metres (8 bits → ~0.1 m steps). */
@@ -11,8 +13,6 @@ export const SHORE_RANGE = 24;
 
 /** Rock distances are stretched by this factor so their halo is a ring, not a lagoon. */
 const ROCK_SCALE = 2.4;
-
-export const SUN_DIR = new Vector3(30, 60, 20).normalize();
 
 export interface ShoreField {
   size: number;
@@ -132,12 +132,19 @@ export const WATER_COLORS = {
   shallow: '#3fd0c6',
   sand: '#a9e3cf',
   foam: '#f4fbf6',
-  sky: '#cdeef2',
+  sky: '#7fc3ea',
 };
 
 export function createWater(field: ShoreField, fog: { color: string; near: number; far: number }) {
-  const geo = new PlaneGeometry(420, 420, 210, 210);
+  // 2 m squares around the ship, wider ones further out, where nobody can tell.
+  const [inner, far] = QUALITY.lite ? [48, 6] : [102, 4];
+  const line: number[] = [];
+  for (let v = -210; v < 210; v += Math.abs(v + 0.5) < inner ? 2 : far) line.push(v);
+  line.push(210);
+  const geo = new PlaneGeometry(1, 1, line.length - 1, line.length - 1);
   geo.rotateX(-Math.PI / 2);
+  const grid = geo.attributes.position;
+  for (let i = 0; i < grid.count; i++) grid.setXYZ(i, line[i % line.length], 0, line[Math.floor(i / line.length)]);
   const uniforms = {
     uTime: { value: 0 },
     uShore: { value: field.texture },
@@ -196,6 +203,7 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
       varying vec3 vNormalW;
       varying float vDepth;
       varying float vH;
+      ${AIR_GLSL}
 
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
@@ -220,6 +228,11 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
         float n2 = noise(q2);
         vec2 g = vec2(noise(q1 + vec2(0.2, 0.0)) - n1, noise(q1 + vec2(0.0, 0.2)) - n1) * 0.9
                + vec2(noise(q2 + vec2(0.2, 0.0)) - n2, noise(q2 + vec2(0.0, 0.2)) - n2) * 0.45;
+        // The finest ripples only exist close by; further out they would flicker.
+        float close = 1.0 - smoothstep(15.0, 75.0, vDepth);
+        vec2 q3 = p * 2.6 + vec2(-t * 0.5, t * 0.42);
+        float n3 = noise(q3);
+        g += vec2(noise(q3 + vec2(0.25, 0.0)) - n3, noise(q3 + vec2(0.0, 0.25)) - n3) * 0.3 * close;
         vec3 N = normalize(vNormalW + vec3(-g.x, 0.0, -g.y));
         vec3 V = normalize(cameraPosition - vWorld);
 
@@ -241,24 +254,48 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
         // Light: diffuse, fresnel towards the sky, sun glitter.
         float diff = clamp(dot(N, uSunDir), 0.0, 1.0);
         col *= 0.74 + 0.36 * diff;
-        float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
-        col = mix(col, uSky, fres * 0.5);
-        vec3 R = reflect(-uSunDir, N);
-        float spec = pow(clamp(dot(R, V), 0.0, 1.0), 140.0);
-        col += vec3(1.0, 0.96, 0.85) * spec * 1.6 * (1.0 - cloud * 0.8);
+        // The sea mirrors the sky: pale at the horizon, blue higher up, warm below the sun.
+        vec3 R = reflect(-V, N);
+        R.y = abs(R.y);
+        float calm = clamp(uFog.g * 1.35, 0.0, 1.0); // the storm darkens the mirrored sky too
+        vec3 skyCol = mix(uFog, uSky * calm, smoothstep(0.02, 0.4, R.y));
+        float toSun = max(dot(normalize(vec3(R.x, R.y * 0.35, R.z)), AIR_SUN), 0.0);
+        skyCol = mix(skyCol, vec3(1.0, 0.78, 0.52), pow(toSun, 10.0) * 0.55 * calm);
+        float fres = 0.03 + 0.97 * pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0);
+        col = mix(col, skyCol, fres * 0.72);
+        // Sun path: a long band of broken glints running towards the camera.
+        float glint = pow(toSun, 520.0) * smoothstep(0.4, 0.8, noise(p * 2.1 + vec2(t * 0.6, -t * 0.4)) * 0.6 + noise(p * 6.3 - vec2(t * 0.9, t * 0.5)) * 0.4 * close + 0.2 * (1.0 - close));
+        // Near the ship a glint breaks up into small sparks instead of one white patch.
+        float spark = smoothstep(0.5, 0.74, noise(p * vec2(6.0, 10.0) + vec2(t * 1.3, -t * 0.9)) * 0.6 + noise(p * vec2(13.0, 19.0) - vec2(t * 1.1, t * 1.7)) * 0.4);
+        glint *= mix(1.0, spark * 1.5, 1.0 - smoothstep(22.0, 60.0, vDepth));
+        col += vec3(1.0, 0.84, 0.56) * (glint * 1.25 + pow(toSun, 70.0) * 0.12) * calm * (1.0 - cloud * 0.6);
 
         // Foam: broken shoreline, bands rolling in, whitecaps on the highest crests.
         float fn = noise(p * 1.3 + t * 0.4) * 0.6 + noise(p * 3.1 - t * 0.6) * 0.4;
-        float shore = 1.0 - smoothstep(0.0, 0.9 + fn * 1.4, sd);
-        float bands = smoothstep(0.78, 0.96, sin(sd * 1.7 - t * 2.1 + fn * 2.2) * 0.5 + 0.5) * (1.0 - smoothstep(1.2, 6.0, sd));
-        float ridge = 1.0 - abs(noise(p * 0.9 + vec2(t * 0.35, -t * 0.2)) * 2.0 - 1.0); // thin streaks, not blobs
-        float crest = smoothstep(0.6, 0.8, vH) * smoothstep(0.86, 0.97, ridge) * (0.5 + 0.5 * fn);
-        float foam = clamp(shore + bands * 0.75 + crest * 0.45, 0.0, 1.0);
+        // Small breakers: each stretch of coast has its own timing, so they arrive as separate arcs and not as a ring.
+        // A breaker is dense at its front, leaves a fading lace behind it and ends as a wash that runs up the sand.
+        float coast = noise(p * 0.2 + 7.0) * 9.0 + noise(p * 0.9) * 0.9;
+        float breaker = sd * 1.15 + t * 0.7 + coast;
+        float roll = fract(breaker / 6.2832);
+        float lace = (1.0 - abs(noise(p * 1.7 + g * 2.0 + t * 0.1) * 2.0 - 1.0)) * 0.62 + (1.0 - abs(noise(p * 4.1 - t * 0.15) * 2.0 - 1.0)) * 0.38;
+        float front = smoothstep(0.0, 0.05, roll) * pow(1.0 - roll, 3.2);
+        float stretch = smoothstep(0.3, 0.62, noise(p * 0.13 + vec2(t * 0.03, -t * 0.02)));
+        float bands = min(1.0, front * 1.35) * stretch * (1.0 - smoothstep(0.6, 5.2, sd));
+        bands = smoothstep(1.0 - bands, 1.45 - bands, lace + 0.12) * smoothstep(0.02, 0.2, bands) * 0.9;
+        float wash = 0.75 + 0.5 * sin(t * 0.7 + coast) + fn * 0.9; // the edge breathes in and out
+        float shore = 1.0 - smoothstep(0.0, 0.55 + wash, sd);
+        shore = max(1.0 - smoothstep(0.35, 0.95, sd), smoothstep(1.0 - shore, 1.35 - shore, lace + 0.1) * smoothstep(0.0, 0.2, shore));
+        // Whitecaps: short torn dashes that lie along the crest of the main swell.
+        vec2 w = vec2(dot(p, vec2(0.94, 0.34)), dot(p, vec2(-0.34, 0.94)));
+        float torn = noise(w * vec2(1.5, 0.42) + vec2(-t * 0.5, t * 0.1)) * 0.55 + noise(w * vec2(4.6, 1.9) - vec2(t * 0.7, 0.0)) * 0.3 + fn * 0.15;
+        float crest = smoothstep(0.5, 0.85, vH) * smoothstep(0.6, 0.8, torn);
+        float foam = clamp(max(shore, bands) + crest * 0.45, 0.0, 1.0);
         col = mix(col, uFoam, foam);
 
-        col = mix(col, uFog, smoothstep(uFogNear, uFogFar, vDepth));
         gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
+        vec3 air = airTint(linearToOutputTexel(vec4(uFog, 1.0)).rgb, -V);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, air, airAmount(vDepth, uFogNear, uFogFar, 0.0));
       }`,
   });
   const mesh = new Mesh(geo, mat);
@@ -268,7 +305,7 @@ export function createWater(field: ShoreField, fog: { color: string; near: numbe
     uniforms,
     /** Keeps the finite water plane under the camera; snapped to the grid so vertices do not swim. */
     follow(x: number, z: number) {
-      const step = 2;
+      const step = far;
       mesh.position.set(Math.round(x / step) * step, 0, Math.round(z / step) * step);
     },
   };

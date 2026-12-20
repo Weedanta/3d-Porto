@@ -11,13 +11,11 @@ import {
   CanvasTexture,
   Color,
   CylinderGeometry,
-  DataTexture,
   DoubleSide,
   Float32BufferAttribute,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
-  LinearFilter,
   MathUtils,
   Mesh,
   MeshBasicMaterial,
@@ -25,17 +23,21 @@ import {
   Object3D,
   PlaneGeometry,
   Quaternion,
-  RepeatWrapping,
-  RGBAFormat,
   ShaderMaterial,
   Shape,
   ShapeGeometry,
   SphereGeometry,
   SRGBColorSpace,
+  type Texture,
+  UniformsLib,
+  UniformsUtils,
   Vector3,
 } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GATE_HALF_WIDTH, KRAKEN, rng, WORLD_RADIUS, ZONES, type Gate, type RaceId, type RaceState } from './layout';
 import type { CircleCollider } from './sim';
+import { CLOUD_ASPECT, cloudNoise, loadClouds } from './clouds';
+import { cloth, paintedSteel } from './surfaces';
 import type { WaveSample } from './water';
 import { texturize } from './world';
 
@@ -48,8 +50,6 @@ export interface BoatView {
   heading: number;
   u: number;
 }
-
-const lambert = (color: string) => new MeshLambertMaterial({ color, flatShading: true });
 
 /** Vertex colours chosen from the vertex position. */
 function paint(geo: BufferGeometry, pick: (x: number, y: number, z: number) => string) {
@@ -69,21 +69,65 @@ const GATE_COLORS = {
   next: new Color('#ffd23f'),
   then: new Color('#f2a13a'),
   done: new Color('#6cc46a'),
-  idle: new Color('#f4efe6'),
+  idle: new Color('#fff6e4'),
   start: new Color('#d8432f'),
 };
+
+function scaleUV(geo: BufferGeometry, u: number, v: number, v0 = 0) {
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * u, uv.getY(i) * v + v0);
+  return geo;
+}
+
+/** Red and white post, 3.8 m: every band is its own piece, so the colours meet in a sharp line. */
+function postGeometry() {
+  const BANDS = 8;
+  const h = 3.8 / BANDS;
+  const r = (i: number) => 0.13 - (0.02 * i) / BANDS;
+  return mergeGeometries(
+    Array.from({ length: BANDS }, (_, i) => {
+      const band = new CylinderGeometry(r(i + 1), r(i), h, 8, 1, i < BANDS - 1).translate(0, h * (i + 0.5), 0);
+      paint(band, () => (i % 2 ? '#d8432f' : '#f7f2e8'));
+      return scaleUV(band, 0.34, 0.21, i * 0.21);
+    }),
+  )!;
+}
+
+/** Swallow-tailed pennant, hoist edge against the post: a canvas sleeve at the hoist and a red stripe. */
+function pennantGeometry() {
+  // One strip per colour, so the stripe has sharp edges: [from, to, colour, segments] along the length.
+  const strips = [
+    [0, 0.1, '#c9b48f', 1],
+    [0.1, 0.24, '#ffffff', 1],
+    [0.24, 0.42, '#e2553f', 2],
+    [0.42, 1, '#ffffff', 5],
+  ] as const;
+  const g = mergeGeometries(
+    strips.map(([from, to, colour, segments]) => {
+      const strip = new PlaneGeometry((to - from) * 1.5, 0.86, segments, 2).translate((from + to) * 0.75, 0, 0);
+      paint(strip, () => colour);
+      return scaleUV(strip, to - from, 1, 0);
+    }),
+  )!;
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i);
+    const y = p.getY(i);
+    const u = x / 1.5;
+    const v = Math.abs(y) / 0.43;
+    p.setXY(i, 0.08 + x - u * u * (1 - v) * 0.42, y * (1 - u * 0.22)); // tail notch, slight taper
+  }
+  return g;
+}
 
 /** Flag gates of one course. Colours and light pillars only appear while that course is being raced. */
 export function createRaceCourse(id: RaceId, RACE: Gate[]) {
   const n = RACE.length * 2;
-  const postGeo = new CylinderGeometry(0.11, 0.13, 3.8, 6, 8);
-  postGeo.translate(0, 1.9, 0);
-  paint(postGeo, (_x, y) => (Math.floor(y / 0.475) % 2 ? '#d8432f' : '#f7f2e8'));
-  const posts = new InstancedMesh(postGeo, new MeshLambertMaterial({ vertexColors: true }), n);
-  const floats = new InstancedMesh(new CylinderGeometry(0.45, 0.6, 0.7, 10), lambert('#f4efe6'), n);
-  const flagGeo = new PlaneGeometry(1.3, 0.8, 4, 1);
-  flagGeo.translate(0.65 + 0.08, 0, 0); // hoist edge against the post
-  const flags = new InstancedMesh(flagGeo, new MeshLambertMaterial({ side: DoubleSide }), n);
+  const posts = new InstancedMesh(postGeometry(), paintedSteel({ relief: 0.5 }, true), n);
+  const floatGeo = scaleUV(new CylinderGeometry(0.45, 0.6, 0.7, 14), 1.4, 0.32);
+  const floats = new InstancedMesh(floatGeo, paintedSteel({ tint: '#f4efe6' }), n);
+  const clothTime = { value: 0 };
+  const flags = new InstancedMesh(pennantGeometry(), cloth(new MeshLambertMaterial({ vertexColors: true }), clothTime), n);
   for (let i = 0; i < n; i++) flags.setColorAt(i, GATE_COLORS.idle);
   posts.castShadow = floats.castShadow = flags.castShadow = true;
   posts.frustumCulled = floats.frustumCulled = flags.frustumCulled = false;
@@ -127,6 +171,7 @@ export function createRaceCourse(id: RaceId, RACE: Gate[]) {
   return {
     group,
     update(t: number, sea: Sea, race: RaceState) {
+      clothTime.value = t;
       const active = race.phase === 'racing' && race.course === id;
       const target = active ? race.next : -1;
       RACE.forEach((g, i) => {
@@ -150,7 +195,7 @@ export function createRaceCourse(id: RaceId, RACE: Gate[]) {
           tilt.setFromEuler(o.rotation);
           tip.set(0, 3.35, 0).applyQuaternion(tilt);
           o.position.set(p.x + tip.x, w.h + 0.2 + tip.y, p.z + tip.z);
-          yaw.setFromAxisAngle(UP, g.heading + Math.PI / 2 + Math.sin(t * 3 + k) * 0.35);
+          yaw.setFromAxisAngle(UP, g.heading + Math.PI / 2 + Math.sin(t * 1.3 + k) * 0.22);
           o.quaternion.copy(tilt).multiply(yaw);
           o.updateMatrix();
           flags.setMatrixAt(k, o.matrix);
@@ -496,130 +541,100 @@ export function createKraken() {
 export const STORM_START = WORLD_RADIUS - 26;
 
 
-/** Tileable fbm value noise, two independent fields in R and G, sampled by the cloud shaders. */
-function cloudNoise(size = 128) {
-  const rand = rng(4242);
-  const grid = (cells: number) => Float32Array.from({ length: cells * cells }, () => rand());
-  const sample = (g: Float32Array, cells: number, x: number, y: number) => {
-    const fx = x * cells;
-    const fy = y * cells;
-    const ix = Math.floor(fx);
-    const iy = Math.floor(fy);
-    const tx = fx - ix;
-    const ty = fy - iy;
-    const sx = tx * tx * (3 - 2 * tx);
-    const sy = ty * ty * (3 - 2 * ty);
-    const at = (i: number, j: number) => g[(j % cells) * cells + (i % cells)];
-    const a = at(ix, iy) + (at(ix + 1, iy) - at(ix, iy)) * sx;
-    const b = at(ix, iy + 1) + (at(ix + 1, iy + 1) - at(ix, iy + 1)) * sx;
-    return a + (b - a) * sy;
-  };
-  const fields = [
-    [4, 8, 16, 32],
-    [6, 12, 24, 48],
-  ].map((sizes) => sizes.map((c) => ({ c, g: grid(c) })));
-  const data = new Uint8Array(size * size * 4);
-  for (let y = 0; y < size; y++)
-    for (let x = 0; x < size; x++) {
-      const i = (y * size + x) * 4;
-      fields.forEach((octaves, ch) => {
-        let v = 0;
-        let amp = 0.5;
-        let total = 0;
-        for (const { c, g } of octaves) {
-          v += sample(g, c, x / size, y / size) * amp;
-          total += amp;
-          amp *= 0.5;
-        }
-        data[i + ch] = MathUtils.clamp(((v / total - 0.5) * 1.9 + 0.5) * 255, 0, 255);
-      });
-      data[i + 3] = 255;
-    }
-  const tex = new DataTexture(data, size, size, RGBAFormat);
-  tex.wrapS = tex.wrapT = RepeatWrapping;
-  tex.magFilter = tex.minFilter = LinearFilter;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
- * A ring of storm clouds around the edge of the map, in the same low-poly style as the islands:
- * every cloud is a cluster of chunky flat-shaded blobs (white heads, blue-grey bellies), thin mist where
- * the storm starts, a thick bank past the point of no return and a far wall behind it. One instanced draw.
+ * A ring of storm clouds around the edge of the map: the same Blender-rendered cumulus as the sky, as upright cards
+ * that turn to the camera. Thin mist where the storm starts, a thick bank past the point of no return and a dark
+ * wall behind it. One instanced draw.
  *
  * Clouds never pop away: a cloud between the camera and the ship turns see-through, so the ship sinks into
  * the storm as more of them stack up in front of it, and a cloud only fades once the camera is inside it.
- * Blobs are drawn back to front every frame so the see-through ones blend over the ones behind.
+ * They are drawn back to front every frame so the see-through ones blend over the ones behind.
  */
 export function createStormWall() {
   const rand = rng(7331);
-  type Cloud = { a: number; r: number; y: number; size: number; drift: number; phase: number; alpha: number };
-  type Blob = { cloud: Cloud; ox: number; oy: number; oz: number; s: number; sy: number; tint: number; dist: number };
+  type Cloud = { a: number; r: number; y: number; size: number; drift: number; phase: number; cell: number; tint: Color; dist: number };
   const clouds: Cloud[] = [];
-  const blobs: Blob[] = [];
-  const add = (count: number, rMin: number, rMax: number, sMin: number, sMax: number, yMin: number, yMax: number, tint: number, drift: number) => {
+  const add = (count: number, rMin: number, rMax: number, sMin: number, sMax: number, yMin: number, yMax: number, tint: string, drift: number) => {
     for (let i = 0; i < count; i++) {
-      const cloud: Cloud = {
+      clouds.push({
         a: rand() * Math.PI * 2,
         r: rMin + rand() * (rMax - rMin),
         y: yMin + rand() * (yMax - yMin),
         size: sMin + rand() * (sMax - sMin),
         drift: drift * (0.8 + rand() * 0.4),
         phase: rand() * 6.28,
-        alpha: 1,
-      };
-      clouds.push(cloud);
-      // A wide flat base of 3-4 blobs along a random direction, with 1-3 rounder heads on top.
-      const yaw = rand() * Math.PI;
-      const dx = Math.cos(yaw);
-      const dz = Math.sin(yaw);
-      const base = 3 + Math.floor(rand() * 2);
-      for (let b = 0; b < base; b++) {
-        const t = (b / (base - 1) - 0.5) * 2; // -1..1
-        const s = cloud.size * (1 - Math.abs(t) * 0.35) * (0.85 + rand() * 0.3);
-        blobs.push({ cloud, ox: dx * t * cloud.size * 0.95, oy: 0, oz: dz * t * cloud.size * 0.95, s, sy: 0.62, tint: tint * (0.9 + rand() * 0.12), dist: 0 });
-      }
-      const heads = 1 + Math.floor(rand() * 3);
-      for (let h = 0; h < heads; h++) {
-        const t = (rand() - 0.5) * 1.2;
-        blobs.push({ cloud, ox: dx * t * cloud.size, oy: cloud.size * (0.4 + rand() * 0.2), oz: dz * t * cloud.size, s: cloud.size * (0.6 + rand() * 0.22), sy: 0.8, tint: tint * (1 + rand() * 0.08), dist: 0 });
-      }
+        cell: Math.floor(rand() * 4),
+        tint: new Color(tint).multiplyScalar(0.92 + rand() * 0.14),
+        dist: 0,
+      });
     }
   };
-  add(55, STORM_START + 7, WORLD_RADIUS - 1, 1.5, 2.6, 0.9, 2.2, 0.96, 0.006); // mist where it starts
-  add(95, WORLD_RADIUS + 2, WORLD_RADIUS + 26, 3, 5, 2.5, 5.5, 0.84, 0.0045); // the bank
-  add(70, WORLD_RADIUS + 22, WORLD_RADIUS + 58, 5.5, 9, 6, 13, 0.72, 0.003); // far wall
+  add(50, STORM_START + 7, WORLD_RADIUS - 1, 2, 3.4, 0.4, 1.4, '#f4f6f8', 0.006); // mist where it starts
+  add(95, WORLD_RADIUS + 2, WORLD_RADIUS + 26, 4.5, 7.5, 1.6, 4.5, '#e2e8ef', 0.0045); // the bank
+  add(70, WORLD_RADIUS + 22, WORLD_RADIUS + 58, 8, 13, 5, 12, '#c3cedb', 0.003); // far wall
 
-  // One faceted blob, its underside pressed flat, coloured white on top and storm-grey underneath.
-  const geo = new SphereGeometry(1, 10, 7);
-  const p = geo.attributes.position;
-  const colors: number[] = [];
-  const top = new Color('#ffffff');
-  const belly = new Color('#8fa0b6');
-  const c = new Color();
-  for (let i = 0; i < p.count; i++) {
-    const y = p.getY(i);
-    if (y < -0.25) p.setY(i, -0.25 + (y + 0.25) * 0.25);
-    c.copy(belly).lerp(top, MathUtils.smoothstep(y, -0.5, 0.6));
-    colors.push(c.r, c.g, c.b);
-  }
-  geo.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  geo.computeVertexNormals();
-  const alpha = new InstancedBufferAttribute(new Float32Array(blobs.length).fill(1), 1);
-  geo.setAttribute('aAlpha', alpha);
-  const mat = new MeshLambertMaterial({ vertexColors: true, flatShading: true, transparent: true, depthWrite: false, emissive: new Color('#dfe8ff'), emissiveIntensity: 0.22 });
-  mat.onBeforeCompile = (s) => {
-    s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float aAlpha;\nvarying float vAlpha;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvAlpha = aAlpha;');
-    s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nvarying float vAlpha;')
-      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vAlpha;');
-  };
-  const mesh = new InstancedMesh(geo, mat, blobs.length);
+  const geo = new PlaneGeometry(1, 1);
+  const attr = (size: number) => new InstancedBufferAttribute(new Float32Array(clouds.length * size), size);
+  const place = attr(4); // centre, width
+  const look = attr(4); // tint, alpha
+  const cell = attr(2);
+  geo.setAttribute('aPlace', place);
+  geo.setAttribute('aLook', look);
+  geo.setAttribute('aCell', cell);
+  const uniforms = { ...UniformsUtils.clone(UniformsLib.fog), uAtlas: { value: null as Texture | null }, uFlash: { value: 0 } };
+  const mat = new ShaderMaterial({
+    uniforms,
+    fog: true,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      attribute vec4 aPlace, aLook;
+      attribute vec2 aCell;
+      varying vec2 vAtlas;
+      varying vec4 vLook;
+      varying float vAbove;
+      #include <fog_pars_vertex>
+      void main() {
+        // Cards stand upright but lean a little towards a camera that looks down on them.
+        vec3 toCam = cameraPosition - aPlace.xyz;
+        vec3 right = normalize(vec3(toCam.z, 0.0, -toCam.x));
+        vec3 up = normalize(mix(vec3(0.0, 1.0, 0.0), normalize(cross(toCam, right)), 0.5));
+        vec3 w = aPlace.xyz + (right * position.x + up * (position.y + 0.3) * ${CLOUD_ASPECT.toFixed(4)}) * aPlace.w;
+        vAbove = w.y;
+        vAtlas = (uv + aCell) * 0.5;
+        vLook = aLook;
+        vec4 mvPosition = viewMatrix * vec4(w, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uAtlas;
+      uniform float uFlash;
+      varying vec2 vAtlas;
+      varying vec4 vLook;
+      varying float vAbove;
+      #include <fog_pars_fragment>
+      void main() {
+        vec4 c = texture2D(uAtlas, vAtlas);
+        // Melt into the sea instead of being cut off by it.
+        float a = c.a * vLook.a * smoothstep(-0.2, 1.6, vAbove);
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(c.rgb * vLook.rgb + uFlash * vec3(0.5, 0.55, 0.7), a);
+        #include <colorspace_fragment>
+        #include <fog_fragment>
+      }`,
+  });
+  const mesh = new InstancedMesh(geo, mat, clouds.length);
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
-  blobs.forEach((_, i) => mesh.setColorAt(i, top));
+  mesh.visible = false;
+  loadClouds().then(
+    (atlas) => {
+      uniforms.uAtlas.value = atlas;
+      mesh.visible = true;
+    },
+    () => {}, // the darkening sky and the veil still announce the storm
+  );
   const group = new Group();
   group.add(mesh);
 
@@ -666,11 +681,9 @@ export function createStormWall() {
   veil.visible = false;
   group.add(veil);
 
-  const o = new Object3D();
-  const tint = new Color();
   const cv = new Vector3();
   const bv = new Vector3();
-  const order = blobs.slice();
+  const pale = new Color('#ffffff');
   return {
     group,
     /**
@@ -679,46 +692,33 @@ export function createStormWall() {
      */
     update(t: number, bx: number, bz: number, depth: number, flash: number, fog: { color: Color }, camera: Camera) {
       const view = camera.matrixWorldInverse;
+      const cam = camera.position;
       bv.set(bx, 1.2, bz).applyMatrix4(view);
       for (const cl of clouds) {
         const a = cl.a + t * cl.drift;
+        cl.dist = (Math.cos(a) * cl.r - cam.x) ** 2 + (cl.y - cam.y) ** 2 + (Math.sin(a) * cl.r - cam.z) ** 2;
+      }
+      const gloom = 1 - 0.55 * depth; // pale from afar, dark once you are in it
+      clouds.sort((p, q) => q.dist - p.dist); // back to front
+      clouds.forEach((cl, i) => {
+        const a = cl.a + t * cl.drift;
         const x = Math.cos(a) * cl.r;
+        const y = cl.y + Math.sin(t * 0.4 + cl.phase) * 0.25;
         const z = Math.sin(a) * cl.r;
         const ext = cl.size * 1.7;
-        cv.set(x, cl.y, z).applyMatrix4(view);
+        cv.set(x, y, z).applyMatrix4(view);
         // Only melt once the camera is inside the cloud.
         let k = MathUtils.smoothstep(cv.length(), ext * 0.5, ext * 1.5);
         // In front of the ship and over it on screen: see-through instead of hiding it.
         const ahead = MathUtils.smoothstep(cv.z - bv.z, 0, ext * 0.5);
         const side = Math.hypot(cv.x - (bv.x * cv.z) / Math.min(bv.z, -0.01), cv.y - (bv.y * cv.z) / Math.min(bv.z, -0.01));
         k *= 1 - 0.68 * ahead * (1 - MathUtils.smoothstep(side, ext * 0.6, ext * 1.4));
-        cl.alpha = k;
-      }
-      const cam = camera.position;
-      for (const b of blobs) {
-        const cl = b.cloud;
-        const a = cl.a + t * cl.drift;
-        const x = Math.cos(a) * cl.r + b.ox;
-        const y = cl.y + b.oy + Math.sin(t * 0.4 + cl.phase) * 0.25;
-        const z = Math.sin(a) * cl.r + b.oz;
-        b.dist = (x - cam.x) ** 2 + (y - cam.y) ** 2 + (z - cam.z) ** 2;
-      }
-      order.sort((p, q) => q.dist - p.dist); // back to front
-      order.forEach((b, i) => {
-        const cl = b.cloud;
-        const a = cl.a + t * cl.drift;
-        const breathe = 1 + Math.sin(t * 0.3 + cl.phase + b.ox) * 0.04;
-        o.position.set(Math.cos(a) * cl.r + b.ox, cl.y + b.oy + Math.sin(t * 0.4 + cl.phase) * 0.25, Math.sin(a) * cl.r + b.oz);
-        o.scale.set(b.s * breathe, b.s * b.sy * breathe, b.s * breathe);
-        o.updateMatrix();
-        mesh.setMatrixAt(i, o.matrix);
-        mesh.setColorAt(i, tint.setRGB(b.tint * 0.97, b.tint * 0.99, b.tint));
-        alpha.setX(i, cl.alpha);
+        place.setXYZW(i, x, y, z, cl.size * 4.8 * (1 + Math.sin(t * 0.3 + cl.phase) * 0.03));
+        look.setXYZW(i, cl.tint.r * gloom, cl.tint.g * gloom, cl.tint.b * gloom, k);
+        cell.setXY(i, cl.cell % 2, cl.cell >> 1);
       });
-      mesh.instanceMatrix.needsUpdate = true;
-      mesh.instanceColor!.needsUpdate = true;
-      alpha.needsUpdate = true;
-      mat.emissiveIntensity = 0.22 + flash * 0.5;
+      place.needsUpdate = look.needsUpdate = cell.needsUpdate = true;
+      uniforms.uFlash.value = flash * 0.4;
 
       const amount = MathUtils.smoothstep(depth, 0.35, 1) * 0.72;
       veil.visible = amount > 0.002;
@@ -726,7 +726,7 @@ export function createStormWall() {
       veilUniforms.uTime.value = t;
       veilUniforms.uOffset.value.set(bx, 0, bz);
       veilUniforms.uFlash.value = flash;
-      veilUniforms.uColor.value.copy(fog.color).lerp(top, 0.45);
+      veilUniforms.uColor.value.copy(fog.color).lerp(pale, 0.45);
     },
   };
 }
