@@ -1,6 +1,6 @@
 /**
- * Procedural art for Banyuning. Every texture is painted on a canvas at load time and every model is
- * built from code, so the world costs 0 KB of image/model downloads.
+ * Procedural art for Banyuning. Every model is built from code and starts with textures painted on a canvas;
+ * the big surfaces (ground, rock, brick, stone, boards, thatch) then get tileable maps baked in Blender.
  * Look: hand-made low-poly with grain, organic island outlines, foliage made of many small instanced leaves
  * (one draw call per kind), soft real-time shadows and an original cartoon sailing ship.
  */
@@ -32,8 +32,6 @@ import {
   Shape,
   ShapeGeometry,
   ShaderMaterial,
-  Sprite,
-  SpriteMaterial,
   SphereGeometry,
   SRGBColorSpace,
   TorusGeometry,
@@ -47,7 +45,11 @@ import { Font } from 'three/examples/jsm/loaders/FontLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import monumentFontData from './content/monument-font.json';
 import { ISLAND_SHAPES, rng, ZONES, type Zone, type ZoneId } from './layout';
+import { createClouds } from './clouds';
+import { QUALITY } from './quality';
 import { blobRadius, type CircleCollider } from './sim';
+import { cloth, dress, letLightThrough, loadSurface } from './surfaces';
+import { AIR_GLSL } from './air';
 
 // ---------------------------------------------------------------- noise
 
@@ -169,45 +171,6 @@ function makeTextures() {
     true,
   );
 
-  const leaf = paint(64, 64, (ctx) => {
-    const g = ctx.createLinearGradient(0, 64, 0, 0);
-    g.addColorStop(0, '#c4c4c4');
-    g.addColorStop(1, '#ffffff');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(32, 2);
-    ctx.quadraticCurveTo(64, 30, 32, 62);
-    ctx.quadraticCurveTo(0, 30, 32, 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(32, 8);
-    ctx.lineTo(32, 58);
-    ctx.stroke();
-  });
-
-  const frond = paint(256, 64, (ctx) => {
-    ctx.lineCap = 'round';
-    for (let x = 6; x < 248; x += 6) {
-      const len = 4 + 26 * Math.sin((Math.PI * x) / 256) ** 0.8;
-      ctx.lineWidth = 3.2;
-      ctx.strokeStyle = x % 12 ? '#ffffff' : '#dfe9d8';
-      ctx.beginPath();
-      ctx.moveTo(x, 32);
-      ctx.lineTo(x + 9, 32 - len);
-      ctx.moveTo(x, 32);
-      ctx.lineTo(x + 9, 32 + len);
-      ctx.stroke();
-    }
-    ctx.strokeStyle = '#d8cfae';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, 32);
-    ctx.lineTo(256, 32);
-    ctx.stroke();
-  });
-
   const wood = paint(
     128,
     128,
@@ -270,8 +233,6 @@ function makeTextures() {
 
   return {
     grain,
-    leaf,
-    frond,
     wood,
     thatch,
     foam,
@@ -286,7 +247,7 @@ function makeTextures() {
 
 export const wind = { value: 0 };
 
-function sway(mat: Material, amount: number) {
+function sway(mat: Material, amount: number, soft = false) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWind = wind;
     shader.vertexShader =
@@ -300,8 +261,15 @@ function sway(mat: Material, amount: number) {
           transformed += vec3(sw, 0.4 * sw, 0.6 * sw) * ${amount.toFixed(3)} * (0.3 + position.x + position.y);
         #endif`,
       );
+    if (soft) {
+      // Leaves keep the bush's own normals on both faces, and glow a little when the sun is behind them.
+      shader.fragmentShader = letLightThrough(shader.fragmentShader, 0.12).replace(
+        '#include <normal_fragment_begin>',
+        'float faceDirection = 1.0;\n vec3 normal = normalize(vNormal);\n vec3 nonPerturbedNormal = normal;',
+      );
+    }
   };
-  mat.customProgramCacheKey = () => `sway${amount}`;
+  mat.customProgramCacheKey = () => `sway${amount}${soft}`;
   return mat;
 }
 
@@ -309,27 +277,157 @@ function sway(mat: Material, amount: number) {
 
 const lambert = (color: string, flat = true) => new MeshLambertMaterial({ color, flatShading: flat });
 
+const brickMaterial = () => dress(new MeshLambertMaterial({ color: '#c0603f', map: textures().grain }), 'brick', { density: 0.75, relief: 0.9 });
+const stoneMaterial = () => dress(new MeshLambertMaterial({ color: '#a39d8e', map: textures().grain }), 'stone', { density: 0.5, relief: 0.9 });
+
+/** GLSL: samples a tiling texture from the three sides, so steep faces are not smeared. `w` are the side weights. */
+const TRIPLANAR = /* glsl */ `
+  vec3 sides(vec3 n) {
+    vec3 w = pow(abs(n), vec3(4.0));
+    return w / (w.x + w.y + w.z);
+  }
+  vec3 triplanar(sampler2D tex, vec3 p, vec3 w) {
+    return texture2D(tex, p.zy).rgb * w.x + texture2D(tex, p.xz).rgb * w.y + texture2D(tex, p.xy).rgb * w.z;
+  }
+  vec3 triplanarBump(sampler2D tex, vec3 p, vec3 w) {
+    vec2 a = texture2D(tex, p.zy).xy * 2.0 - 1.0;
+    vec2 b = texture2D(tex, p.xz).xy * 2.0 - 1.0;
+    vec2 c = texture2D(tex, p.xy).xy * 2.0 - 1.0;
+    return vec3(0.0, a.y, a.x) * w.x + vec3(b.x, 0.0, b.y) * w.y + vec3(c.xy, 0.0) * w.z;
+  }
+`;
+
+/** Boulders: vertex colours times the baked rock, with the grass texture where they are mossy. */
+function rockMaterial(grain: Texture) {
+  const mat = new MeshLambertMaterial({ vertexColors: true, map: grain });
+  Promise.all([loadSurface('rock'), loadSurface('grass')]).then(
+    ([rock, grass]) => {
+      const uniforms = { uRock: { value: rock.map }, uRockN: { value: rock.normal }, uGrass: { value: grass.map } };
+      mat.onBeforeCompile = (s) => {
+        Object.assign(s.uniforms, uniforms);
+        s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRockPos;').replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 rockPos = vec4(position, 1.0);
+          #ifdef USE_INSTANCING
+            rockPos = instanceMatrix * rockPos;
+          #endif
+          vRockPos = (modelMatrix * rockPos).xyz;`,
+        );
+        s.fragmentShader = s.fragmentShader
+          .replace('#include <common>', `#include <common>\nuniform sampler2D uRock, uRockN, uGrass;\nvarying vec3 vRockPos;\n${TRIPLANAR}`)
+          .replace('#include <map_fragment>', '')
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            vec3 side = sides(normalize(vNormal) * mat3(viewMatrix));
+            float mossy = smoothstep(0.01, 0.08, vColor.g - max(vColor.r, vColor.b));
+            vec3 rockTex = triplanar(uRock, vRockPos * 0.3, side) * 1.25;
+            diffuseColor.rgb *= mix(rockTex, triplanar(uGrass, vRockPos * 0.5, side) * 1.3, mossy * 0.8);`,
+          )
+          .replace(
+            '#include <normal_fragment_maps>',
+            'normal = normalize(normal + mat3(viewMatrix) * triplanarBump(uRockN, vRockPos * 0.3, side) * (1.0 - 0.6 * mossy));',
+          );
+      };
+      mat.customProgramCacheKey = () => 'rock';
+      mat.needsUpdate = true;
+    },
+    () => {}, // keep the plain rock
+  );
+  return mat;
+}
+
+/**
+ * The island ground. Grass, sand and rock each have their own baked texture; the shader blends them per pixel and
+ * lets grass tufts break up the border with the beach. Until the maps arrive it shows vertex colours with grain.
+ */
+function groundMaterial(grain: Texture) {
+  const mat = new MeshLambertMaterial({ vertexColors: true, map: grain });
+  Promise.all([loadSurface('grass'), loadSurface('sand'), loadSurface('rock')]).then(
+    ([grass, sand, rock]) => {
+      const uniforms = {
+        uGrass: { value: grass.map },
+        uGrassN: { value: grass.normal },
+        uSand: { value: sand.map },
+        uSandN: { value: sand.normal },
+        uRock: { value: rock.map },
+        uRockN: { value: rock.normal },
+      };
+      mat.onBeforeCompile = (s) => {
+        Object.assign(s.uniforms, uniforms);
+        s.vertexShader = s.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute vec3 aGrass;\nattribute vec3 aSand;\nattribute vec2 aLayers;\nvarying vec3 vGrass;\nvarying vec3 vSand;\nvarying vec2 vLayers;\nvarying vec3 vGroundPos;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGrass = aGrass; vSand = aSand; vLayers = aLayers;\nvGroundPos = (modelMatrix * vec4(position, 1.0)).xyz;');
+        s.fragmentShader = s.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+            uniform sampler2D uGrass, uGrassN, uSand, uSandN, uRock, uRockN;
+            varying vec3 vGrass, vSand;
+            varying vec2 vLayers;
+            varying vec3 vGroundPos;
+            #define vGround vGroundPos.xz
+            ${TRIPLANAR}
+            // A second, rotated and larger copy of the same texture hides the repeats.
+            vec3 twoScale(sampler2D tex, vec2 p, float k) {
+              return mix(texture2D(tex, p).rgb, texture2D(tex, vec2(p.y, -p.x) * 0.37 + 0.21).rgb, k);
+            }`,
+          )
+          .replace('#include <map_fragment>', '')
+          .replace(
+            '#include <color_fragment>',
+            `vec3 grassTex = twoScale(uGrass, vGround * 0.42, 0.4);
+            vec3 sandTex = twoScale(uSand, vGround * 0.2, 0.2);
+            vec3 side = sides(normalize(vNormal) * mat3(viewMatrix));
+            vec3 rockTex = triplanar(uRock, vGroundPos * 0.26, side);
+            // Bright blades reach further out over the sand than the shade between them.
+            float beach = smoothstep(0.42, 0.58, vLayers.x + (0.62 - grassTex.g) * 0.7 * (1.0 - abs(vLayers.x * 2.0 - 1.0)));
+            float cliff = smoothstep(0.35, 0.65, vLayers.y + (rockTex.g - 0.7) * 0.6) * (1.0 - beach);
+            vec3 ground = mix(vGrass * grassTex * 1.3, vSand * sandTex * 1.12, beach);
+            diffuseColor.rgb *= mix(ground, vGrass * rockTex * 1.2, cliff);`,
+          )
+          .replace(
+            '#include <normal_fragment_maps>',
+            `vec3 bump = mix(texture2D(uGrassN, vGround * 0.42).xyz * vec3(0.55, 0.55, 1.0) + vec3(0.225, 0.225, 0.0), texture2D(uSandN, vGround * 0.2).xyz, beach);
+            bump = bump * 2.0 - 1.0;
+            vec3 push = mix(vec3(bump.x, 0.0, bump.y), triplanarBump(uRockN, vGroundPos * 0.26, side), cliff);
+            normal = normalize(normal + mat3(viewMatrix) * push);`,
+          );
+      };
+      mat.customProgramCacheKey = () => 'ground';
+      mat.needsUpdate = true;
+    },
+    () => {}, // keep the plain ground
+  );
+  return mat;
+}
+
 let mats: ReturnType<typeof makeMaterials> | null = null;
 const materials = () => (mats ??= makeMaterials());
 
 function makeMaterials() {
   const t = textures();
   return {
-    island: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
-    rock: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
-    leaf: sway(new MeshLambertMaterial({ map: t.leaf, alphaTest: 0.5, side: DoubleSide }), 0.05),
-    frond: sway(new MeshLambertMaterial({ map: t.frond, alphaTest: 0.45, side: DoubleSide, color: '#6fb04e' }), 0.035),
-    trunk: new MeshLambertMaterial({ vertexColors: true, map: t.grain }),
+    island: groundMaterial(t.grain),
+    rock: rockMaterial(t.grain),
+    leaf: sway(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }), 0.05, true),
+    bushCore: lambert('#2a5a2e', false),
+    bloom: sway(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }), 0.05, true),
+    frond: sway(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }), 0.035),
+    trunk: dress(new MeshLambertMaterial({ vertexColors: true, map: t.grain, color: '#a08c70' }), 'bark', { relief: 1.1 }),
     tuft: sway(new MeshLambertMaterial({ vertexColors: true, side: DoubleSide }), 0.06),
-    flower: lambert('#ffffff'),
-    nut: lambert('#6b4a26'),
+    nut: lambert('#ffffff', false),
     wood: new MeshLambertMaterial({ map: t.wood }),
-    thatch: new MeshLambertMaterial({ map: t.thatch, flatShading: true }),
-    brick: new MeshLambertMaterial({ color: '#c0603f', map: t.grain, flatShading: true }),
-    stone: new MeshLambertMaterial({ color: '#a39d8e', map: t.grain, flatShading: true }),
+    planks: dress(new MeshLambertMaterial({ map: t.wood }), 'planks'),
+    thatch: dress(new MeshLambertMaterial({ map: t.thatch, flatShading: true }), 'thatch', { relief: 1.2 }),
+    clay: lambert('#a8593a'),
+    brick: brickMaterial(),
+    stone: stoneMaterial(),
     white: lambert('#f6f1e6'),
     red: lambert('#d8432f'),
     gold: lambert('#f2c230'),
+    gilt: new MeshLambertMaterial({ color: '#f0b83a', emissive: '#5a3a08' }),
     dark: lambert('#2b3a42'),
     umbrella: new MeshLambertMaterial({ map: t.umbrella, side: DoubleSide, flatShading: true }),
     checker: new MeshLambertMaterial({ map: t.checker, side: DoubleSide }),
@@ -362,8 +460,9 @@ export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed 
     const m = o as Mesh;
     if (!m.isMesh || Array.isArray(m.material)) return;
     const mat = m.material as MeshLambertMaterial;
-    if (!(mat instanceof MeshLambertMaterial) || (mat.map && mat.map !== grain)) return;
-    if (!base.has(mat)) base.set(mat, mat.color.clone());
+    if (!(mat instanceof MeshLambertMaterial) || (mat.map && mat.map !== grain && !mat.userData.density)) return;
+    // Baked surfaces bring their own colour: their vertices only carry the mottling.
+    if (!base.has(mat)) base.set(mat, mat.userData.density ? new Color('#ffffff') : mat.color.clone());
     meshes.push(m);
   });
   const c = new Color();
@@ -379,15 +478,16 @@ export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed 
     const uv: number[] = [];
     m.updateWorldMatrix(true, false);
     const w = new Vector3();
+    const d = (mat.userData.density as number) ?? density;
     for (let i = 0; i < p.count; i++) {
       w.fromBufferAttribute(p, i).applyMatrix4(m.matrixWorld);
       n.fromBufferAttribute(nor, i).transformDirection(m.matrixWorld);
       const ax = Math.abs(n.x);
       const ay = Math.abs(n.y);
       const az = Math.abs(n.z);
-      if (ay >= ax && ay >= az) uv.push(w.x * density, w.z * density);
-      else if (ax >= az) uv.push(w.z * density, w.y * density);
-      else uv.push(w.x * density, w.y * density);
+      if (ay >= ax && ay >= az) uv.push(w.x * d, w.z * d);
+      else if (ax >= az) uv.push(w.z * d, w.y * d);
+      else uv.push(w.x * d, w.y * d);
       if (old) c.fromBufferAttribute(old as never, i);
       else c.copy(base.get(mat)!);
       const k = 1 - variation / 2 + variation * fbm(w.x * 0.9 + w.y * 0.5, w.z * 0.9 - w.y * 0.4, seed + 11, 3);
@@ -400,9 +500,11 @@ export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed 
   }
   for (const mat of base.keys()) {
     const l = mat as MeshLambertMaterial;
-    l.color.set('#ffffff');
     l.vertexColors = true;
-    l.map = grain;
+    if (!l.userData.density) {
+      l.color.set('#ffffff');
+      l.map = grain;
+    }
     l.needsUpdate = true;
   }
 }
@@ -416,62 +518,77 @@ function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
 }
 
 /**
- * Irregular rock with mossy tops, painted like the island slopes: finer mesh, mottled stone, moss patches
- * on top, a wet dark band and sand at the waterline, box-projected grain at the island's density.
+ * A boulder: a lumpy ball with its sides split off along random planes, edges worn round, mossy where it faces up,
+ * a wet dark band and sand at the waterline.
  */
 function rockGeometry(seed: number, detail = 3) {
-  const g = new IcosahedronGeometry(1, detail);
+  const rand = rng(seed * 101 + 7);
+  const cuts = Array.from({ length: 11 }, () => {
+    const a = rand() * Math.PI * 2;
+    const y = rand() * 1.5 - 0.5;
+    return { n: new Vector3(Math.cos(a), y, Math.sin(a)).normalize(), d: 0.62 + rand() * 0.24 };
+  });
+  const ball = new IcosahedronGeometry(1, detail);
+  ball.deleteAttribute('uv');
+  ball.deleteAttribute('normal');
+  const g = mergeVertices(ball, 1e-4); // shared vertices, so the normals come out smooth
   const p = g.attributes.position;
+  const v = new Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const lump = fbm(v.x * 1.1 + v.y * 0.7 + 5, v.z * 1.1 - v.y * 0.6 + 5, seed, 3);
+    v.multiplyScalar(0.78 + 0.46 * lump);
+    for (const { n, d } of cuts) {
+      const over = v.dot(n) - d;
+      if (over > 0) v.addScaledVector(n, -over * 0.86);
+    }
+    v.multiplyScalar(1 + (fbm(v.x * 4 + 9, v.z * 4 + v.y * 5 + 9, seed + 3, 3) - 0.5) * 0.12);
+    v.y *= 0.86;
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  g.computeVertexNormals();
   const cols: number[] = [];
   const uvs: number[] = [];
-  const v = new Vector3();
   const c = new Color();
-  const low = new Color('#5f6168');
-  const high = new Color('#aca596');
+  const low = new Color('#6d6c6e');
+  const high = new Color('#b9b1a0');
   const moss = new Color('#6f9a4e');
   const moss2 = new Color('#9cba5f');
+  const green = new Color();
   const wet = new Color('#4a4e52');
   const sand = new Color('#d9c79b');
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
-    const n = fbm(v.x * 1.1 + v.y * 0.7 + 5, v.z * 1.1 - v.y * 0.6 + 5, seed, 3);
-    v.multiplyScalar(0.75 + 0.5 * n);
-    v.y *= 0.82;
-    p.setXYZ(i, v.x, v.y, v.z);
     const m = fbm(v.x * 3 + 2, v.z * 3 - v.y * 2, seed + 7, 3);
     c.copy(low).lerp(high, smoothstep(-0.6, 0.55, v.y) * (0.75 + 0.5 * m));
-    const mossy = smoothstep(0.2, 0.55, v.y + (m - 0.5) * 0.6);
-    c.lerp(new Color().copy(moss).lerp(moss2, m), mossy * 0.85);
-    c.lerp(wet, (1 - smoothstep(-0.05, 0.12, v.y)) * 0.6);
+    const up = g.attributes.normal.getY(i);
+    const mossy = smoothstep(0.5, 0.85, up + (m - 0.5) * 1.1) * smoothstep(0.1, 0.35, v.y);
+    c.lerp(green.copy(moss).lerp(moss2, m), mossy * 0.9);
+    c.lerp(wet, (1 - smoothstep(0.1, 0.34, v.y + (m - 0.5) * 0.15)) * 0.65);
     c.lerp(sand, (1 - smoothstep(-0.32, -0.12, v.y)) * 0.5);
     cols.push(c.r, c.g, c.b);
-    const ax = Math.abs(v.x);
-    const ay = Math.abs(v.y);
-    const az = Math.abs(v.z);
-    if (ay >= ax && ay >= az) uvs.push(v.x * 0.5, v.z * 0.5);
-    else if (ax >= az) uvs.push(v.z * 0.5, v.y * 0.5);
-    else uvs.push(v.x * 0.5, v.y * 0.5);
+    uvs.push(v.x * 0.5 + v.y * 0.2, v.z * 0.5 + v.y * 0.4); // only for the canvas grain shown while loading
   }
   g.setAttribute('color', new Float32BufferAttribute(cols, 3));
   g.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
-  g.deleteAttribute('normal');
-  const smooth = mergeVertices(g, 1e-4);
-  smooth.computeVertexNormals();
-  return smooth;
+  return g;
 }
 
+/** Coconut trunk, 1 m tall: swollen foot, slim neck, curving away from the island centre. */
 function trunkGeometry() {
-  const g = new CylinderGeometry(0.032, 0.055, 1, 7, 10);
+  const g = new CylinderGeometry(1, 1, 1, 8, 10, true);
   g.translate(0, 0.5, 0);
   const p = g.attributes.position;
+  const uv = g.attributes.uv;
   const cols: number[] = [];
-  const a = new Color('#8a6a48');
-  const b = new Color('#6e5136');
   for (let i = 0; i < p.count; i++) {
     const y = p.getY(i);
-    p.setX(i, p.getX(i) + TRUNK_BEND * y * y); // curves away from the island centre
-    const c = Math.floor(y * 10) % 2 ? a : b;
-    cols.push(c.r, c.g, c.b);
+    const r = 0.031 + 0.012 * (1 - y) + 0.03 * Math.exp(-y * 16) + 0.007 * smoothstep(0.93, 1, y);
+    p.setXYZ(i, p.getX(i) * r + TRUNK_BEND * y * y, y, p.getZ(i) * r);
+    uv.setXY(i, uv.getX(i), y * 4.5);
+    // Shaded by the crown at the top, by the grass at the foot.
+    const k = (0.72 + 0.28 * smoothstep(0, 0.07, y)) * (1 - 0.35 * smoothstep(0.86, 1, y));
+    cols.push(k, k, k);
   }
   g.setAttribute('color', new Float32BufferAttribute(cols, 3));
   g.computeVertexNormals();
@@ -479,37 +596,174 @@ function trunkGeometry() {
 }
 const TRUNK_BEND = 0.28;
 
+/**
+ * One palm frond, 1 m long: an arching rib with two rows of separate, drooping leaflets. Real geometry instead of a
+ * cut-out texture, so each leaflet catches its own light and the edges stay crisp.
+ */
 function frondGeometry() {
-  const g = new PlaneGeometry(1, 0.42, 10, 2);
-  g.translate(0.5, 0, 0);
-  g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i);
-    const z = p.getZ(i);
-    p.setY(i, 0.18 * x - 0.55 * x * x - Math.abs(z) * 0.35);
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const col: number[] = [];
+  const rib = (x: number) => new Vector3(x, 0.2 * x - 0.62 * x * x, 0);
+  const ribDark = new Color('#8f9a55');
+  const deep = new Color('#4e8136');
+  const fresh = new Color('#a3cc63');
+  const dry = new Color('#cdb768');
+  const c = new Color();
+  const ab = new Vector3();
+  const ac = new Vector3();
+  const tri = (a: Vector3, b: Vector3, d: Vector3, ca: Color, cb: Color, cd: Color) => {
+    const n = ab.subVectors(b, a).cross(ac.subVectors(d, a)).normalize();
+    const flip = n.y < 0; // every face points up, the back is lit by the double-sided material
+    if (flip) n.negate();
+    n.y += 0.5; // soften: neighbouring leaflets should not flicker between light and dark
+    n.normalize();
+    for (const [v, k] of flip ? ([[a, ca], [d, cd], [b, cb]] as const) : ([[a, ca], [b, cb], [d, cd]] as const)) {
+      pos.push(v.x, v.y, v.z);
+      nor.push(n.x, n.y, n.z);
+      col.push(k.r, k.g, k.b);
+    }
+  };
+  // Rib: a flat tapering strip.
+  for (let i = 0; i < 5; i++) {
+    const a = rib(i / 5);
+    const b = rib((i + 1) / 5);
+    const wa = 0.014 * (1 - i / 6);
+    const wb = 0.014 * (1 - (i + 1) / 6);
+    const p = (v: Vector3, z: number) => v.clone().setZ(z).setY(v.y + 0.004);
+    tri(p(a, -wa), p(a, wa), p(b, wb), ribDark, ribDark, ribDark);
+    tri(p(a, -wa), p(b, wb), p(b, -wb), ribDark, ribDark, ribDark);
   }
-  g.computeVertexNormals();
+  // The light version has fewer, wider leaflets.
+  const N = QUALITY.lite ? 14 : 23;
+  const wide = QUALITY.lite ? 1.45 : 1;
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < N; i++) {
+      const x = 0.1 + (0.9 * (i + (side > 0 ? 0.5 : 0))) / N;
+      const r1 = hash2(i, side, 5);
+      const r2 = hash2(i, side, 6);
+      const len = (0.1 + 0.3 * Math.sin(Math.PI * Math.min(1, 0.16 + x * 0.8)) ** 0.8) * (0.88 + r1 * 0.24);
+      const sweep = 0.45 + x * 0.75 + (r2 - 0.5) * 0.2; // leaflets lean further forward towards the tip
+      const dir = new Vector3(Math.sin(sweep), 0, side * Math.cos(sweep));
+      const across = new Vector3(Math.cos(sweep), 0, -side * Math.sin(sweep)).multiplyScalar(0.0195 * wide * (1.15 - x * 0.4));
+      const base = rib(x);
+      const at = (t: number, w: number) => {
+        const v = base.clone().addScaledVector(dir, len * t).addScaledVector(across, w);
+        v.y += len * (0.12 * t - (0.75 + r1 * 0.35) * t * t);
+        return v;
+      };
+      const root = c.copy(deep).multiplyScalar(0.8 + r2 * 0.2).clone();
+      const mid = c.copy(deep).lerp(fresh, 0.35 + r1 * 0.35).clone();
+      const tip = c.copy(fresh).lerp(dry, r2 * 0.6).clone();
+      // Two triangles per leaflet: there are thousands of them on screen.
+      tri(at(0, 0), at(0.4, 1), at(0.4, -1), root, mid, mid);
+      tri(at(0.4, -1), at(0.4, 1), at(1, 0), mid, mid, tip);
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
   return g;
 }
 
+/**
+ * A twig: seven small, folded, rounded leaves fanning out around +z, which points out of the bush. The normals lean the same way,
+ * so a whole bush is shaded like one soft volume instead of a pile of cards.
+ */
+function twigGeometry() {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const col: number[] = [];
+  const rand = rng(31);
+  const z = new Vector3(0, 0, 1);
+  const LEAVES = 7;
+  for (let i = 0; i < LEAVES; i++) {
+    const a = i * 2.4;
+    const open = i === 0 ? 0.15 : 0.55 + rand() * 0.75; // angle away from the twig
+    const dir = new Vector3(Math.cos(a) * Math.sin(open), Math.sin(a) * Math.sin(open), Math.cos(open));
+    const side = new Vector3().crossVectors(z, dir).normalize();
+    const up = new Vector3().crossVectors(dir, side).normalize();
+    const len = 0.3 + rand() * 0.12;
+    const root = dir.clone().multiplyScalar(0.03);
+    const tip = dir.clone().multiplyScalar(len).addScaledVector(up, -0.05);
+    /** A point on the leaf's outline. */
+    const edge = (along: number, w: number) => dir.clone().multiplyScalar(len * along).addScaledVector(side, len * w).addScaledVector(up, 0.035 * (1 - along * 0.5));
+    const tone = 0.86 + rand() * 0.28;
+    for (const [way, lean, shade] of [[-1, -0.35, 0.9], [1, 0.35, 1]] as const) {
+      // Both halves are folded along the midrib; each catches the light a little differently.
+      const n = z.clone().addScaledVector(dir, 0.6).addScaledVector(side, lean).normalize();
+      const low = edge(0.3, way * 0.23);
+      const high = edge(0.72, way * 0.2);
+      const outline = QUALITY.lite
+        ? ([[root, 0.45], [edge(0.45, way * 0.29), 0.95], [tip, 1.1]] as const)
+        : ([[root, 0.45], [low, 0.85], [high, 1.02], [root, 0.45], [high, 1.02], [tip, 1.1]] as const);
+      for (const [v, k] of outline) {
+        pos.push(v.x, v.y, v.z);
+        nor.push(n.x, n.y, n.z);
+        const g = k * tone * shade;
+        col.push(g, g, g);
+      }
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  return g;
+}
+
+/** Five-petalled blossom facing +z, white with a yellow heart; the instance colour tints it. */
+function blossomGeometry() {
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const col: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const at = (da: number, r: number, h: number) => [Math.cos(a + da) * r, Math.sin(a + da) * r, h];
+    const heart = at(0, 0, 0.015);
+    for (const [v, w] of [[heart, at(-0.5, 0.1, 0.035)], [heart, at(0.5, 0.1, 0.035)]] as const) {
+      const tip = at(0, 0.135, 0.02);
+      pos.push(...v, ...w, ...tip);
+      nor.push(0, 0, 1, Math.cos(a) * 0.4, Math.sin(a) * 0.4, 0.9, Math.cos(a) * 0.4, Math.sin(a) * 0.4, 0.9);
+      col.push(1, 0.75, 0.25, 1, 1, 1, 1, 1, 1);
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new Float32BufferAttribute(col, 3));
+  return g;
+}
+
+/** A clump of grass: blades of different length that bend over under their own weight. */
 function tuftGeometry() {
   const pos: number[] = [];
   const col: number[] = [];
   const nor: number[] = [];
   const base = new Color('#3f6f2f');
-  const tip = new Color('#b3d874');
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + 0.3;
-    const h = 0.45 + (i % 3) * 0.14;
-    const lean = 0.18 + (i % 2) * 0.1;
-    const bx = Math.cos(a) * 0.05;
-    const bz = Math.sin(a) * 0.05;
-    const px = -Math.sin(a) * 0.06;
-    const pz = Math.cos(a) * 0.06;
-    pos.push(bx + px, 0, bz + pz, bx - px, 0, bz - pz, Math.cos(a) * lean, h, Math.sin(a) * lean);
-    col.push(base.r, base.g, base.b, base.r, base.g, base.b, tip.r, tip.g, tip.b);
-    nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0); // grass lit like the ground it grows on
+  const mid = new Color('#7fae4c');
+  const tip = new Color('#c9db86');
+  const rand = rng(17);
+  const BLADES = 11;
+  for (let i = 0; i < BLADES; i++) {
+    const a = i * 2.4 + rand() * 0.5;
+    const h = 0.24 + rand() * 0.26;
+    const lean = 0.06 + rand() * 0.2;
+    const r = 0.02 + rand() * 0.07;
+    const dx = Math.cos(a);
+    const dz = Math.sin(a);
+    const at = (out: number, y: number, w: number) => [dx * (r + out) - dz * w, y, dz * (r + out) + dx * w];
+    const b0 = at(0, 0, -0.016);
+    const b1 = at(0, 0, 0.016);
+    const m0 = at(lean * 0.35, h * 0.62, -0.012);
+    const m1 = at(lean * 0.35, h * 0.62, 0.012);
+    const t = at(lean, h, 0);
+    for (const [v, c] of [[b0, base], [b1, base], [m1, mid], [b0, base], [m1, mid], [m0, mid], [m0, mid], [m1, mid], [t, tip]] as const) {
+      pos.push(...v);
+      col.push(c.r, c.g, c.b);
+      nor.push(0, 1, 0); // grass lit like the ground it grows on
+    }
   }
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
@@ -577,10 +831,10 @@ const COL = {
   grassLight: new Color('#8cc25a'),
   dry: new Color('#b5bd6a'),
   rock: new Color('#8d8a80'),
-  sand: new Color('#f1dba6'),
-  sand2: new Color('#e4c68c'),
-  wet: new Color('#cfae78'),
-  under: new Color('#b89e70'),
+  sand: new Color('#f8ebcb'),
+  sand2: new Color('#eedab0'),
+  wet: new Color('#cdb286'),
+  under: new Color('#b9a47c'),
 };
 
 function lerpTable(tab: [number, number][], t: number) {
@@ -620,18 +874,20 @@ class IslandSurface {
     const hills = (fbm((x + this.zone.x) * 0.12, (z + this.zone.z) * 0.12, this.seed, 3) - 0.5) * (this.style.rocky ? 3.6 : 1.4);
     return base + hills * land;
   }
-  color(x: number, z: number, t: number, y: number, out: Color) {
+  /** What the ground is made of here: the two colours, how sandy (0-1) and how rocky (0-1) it is. */
+  layers(x: number, z: number, t: number, y: number) {
     const wx = x + this.zone.x;
     const wz = z + this.zone.z;
     const n = fbm(wx * 0.18, wz * 0.18, this.seed + 5, 3);
     const edge = 0.79 + (n - 0.5) * 0.14;
-    const grass = out.copy(COL.grassDark).lerp(COL.grassLight, fbm(wx * 0.35, wz * 0.35, this.seed + 9, 2));
+    const grass = new Color().copy(COL.grassDark).lerp(COL.grassLight, fbm(wx * 0.35, wz * 0.35, this.seed + 9, 2));
     grass.lerp(COL.dry, smoothstep(edge - 0.14, edge, t) * 0.55);
-    if (this.style.rocky) grass.lerp(COL.rock, smoothstep(2.2, 3.4, y + (n - 0.5) * 1.6));
+    const cliff = this.style.rocky ? smoothstep(2.2, 3.4, y + (n - 0.5) * 1.6) : 0;
+    grass.lerp(COL.rock, cliff);
     const sand = new Color().copy(COL.sand).lerp(COL.sand2, noise2(wx * 0.6, wz * 0.6, this.seed + 3));
     sand.lerp(COL.wet, smoothstep(0.93, 1.0, t));
     sand.lerp(COL.under, smoothstep(1.02, 1.12, t));
-    return grass.lerp(sand, smoothstep(edge - 0.015, edge + 0.015, t));
+    return { grass, sand, beach: smoothstep(edge - 0.05, edge + 0.05, t), cliff };
   }
 }
 
@@ -639,14 +895,21 @@ function islandMesh(s: IslandSurface) {
   const pos: number[] = [];
   const col: number[] = [];
   const uv: number[] = [];
+  const grass: number[] = [];
+  const sand: number[] = [];
+  const layers: number[] = [];
   const idx: number[] = [];
   const c = new Color();
   const push = (x: number, z: number, t: number) => {
     const y = s.height(x, z);
     pos.push(x, y, z);
     uv.push((x + s.zone.x) * 0.16, (z + s.zone.z) * 0.16);
-    s.color(x, z, t, y, c);
+    const l = s.layers(x, z, t, y);
+    c.copy(l.grass).lerp(l.sand, smoothstep(0.35, 0.65, l.beach));
     col.push(c.r, c.g, c.b);
+    l.grass.toArray(grass, grass.length);
+    l.sand.toArray(sand, sand.length);
+    layers.push(l.beach, l.cliff);
   };
   push(0, 0, 0);
   for (const t of RINGS) {
@@ -669,6 +932,9 @@ function islandMesh(s: IslandSurface) {
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new Float32BufferAttribute(col, 3));
   g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  g.setAttribute('aGrass', new Float32BufferAttribute(grass, 3));
+  g.setAttribute('aSand', new Float32BufferAttribute(sand, 3));
+  g.setAttribute('aLayers', new Float32BufferAttribute(layers, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
   const mesh = new Mesh(g, materials().island);
@@ -682,7 +948,7 @@ function islandMesh(s: IslandSurface) {
 type Animated = { group: Group; update?: (t: number) => void };
 
 /** Balinese split gate (candi bentar) welcoming visitors to the About island. */
-function candiBentar(): Animated {
+function candiBentar(groundAt: (x: number, z: number) => number): Animated {
   const m = materials();
   const g = new Group();
   const levels: [number, number, boolean][] = [
@@ -706,26 +972,220 @@ function candiBentar(): Animated {
       y += h;
     }
   }
-  for (let i = 0; i < 3; i++) {
-    const step = new Mesh(new BoxGeometry(1.4, 0.16 * (3 - i), 0.5), m.stone);
-    step.position.set(0, 0.08 * (3 - i), 1.0 + i * 0.45);
+  // Steps, from the lowest one up: each clears the ground under its whole width and is founded well below it.
+  let top = -Infinity;
+  for (let i = 2; i >= 0; i--) {
+    const z = 1.0 + i * 0.45;
+    const soil = [-0.7, 0, 0.7].flatMap((x) => [-0.25, 0.25].map((dz) => groundAt(x, z + dz)));
+    top = Math.max(top + 0.13, Math.max(...soil) + 0.1);
+    const h = top - Math.min(...soil) + 0.3;
+    const step = new Mesh(new BoxGeometry(1.4, h, 0.5), m.stone);
+    step.position.set(0, top - h / 2, z);
     g.add(step);
   }
-  for (const side of [-1, 1]) g.add(tedung(side * 3.1, 0.4));
-  return { group: shadows(g) };
+  texturize(g, 1, 0.2, 21);
+  // A yellow and a white one, the usual temple pair.
+  g.add(gateCarvings(levels));
+  const pair = [tedung(-3.35, 0.5, '#f3b92b', '#b3261e'), tedung(3.35, 0.5, '#fbf4e2', '#e0a52c')];
+  g.add(...pair);
+  return {
+    group: shadows(g, true, true),
+    update: (t) => pair.forEach((p, i) => p.rotation.set(Math.sin(t * 1.1 + i * 2) * 0.018, 0, Math.sin(t * 0.9 + i) * 0.025)),
+  };
 }
 
-/** Ceremonial umbrella (tedung). */
-function tedung(x: number, z: number) {
+/**
+ * Carved stone on the split gate: scrollwork panels set into the brick tiers and flame-shaped leaves (the "simbar" of
+ * Balinese temples) on the corners of every ledge. One merged mesh. The split faces stay bare, as they should.
+ */
+function gateCarvings(levels: readonly [number, number, boolean][]) {
+  const parts: BufferGeometry[] = [];
+  const flame = new Shape();
+  flame.moveTo(0, 0);
+  flame.lineTo(0.3, 0);
+  flame.bezierCurveTo(0.54, 0.04, 0.6, 0.28, 0.43, 0.5);
+  flame.bezierCurveTo(0.45, 0.33, 0.37, 0.25, 0.28, 0.27);
+  flame.bezierCurveTo(0.32, 0.42, 0.22, 0.56, 0.08, 0.6);
+  flame.bezierCurveTo(0.15, 0.46, 0.03, 0.34, 0, 0.3);
+  const leaf = new ExtrudeGeometry(flame, { depth: 0.11, bevelEnabled: false, curveSegments: QUALITY.lite ? 3 : 8 }).translate(-0.12, -0.02, -0.055);
+  const addLeaf = (x: number, y: number, z: number, dx: number, dz: number, size: number) =>
+    parts.push(leaf.clone().scale(size, size, size).rotateY(-Math.atan2(dz, dx)).translate(x, y, z));
+  const panel = (w: number, h: number) => {
+    const geo = new BoxGeometry(w, h, 0.07);
+    const uv = geo.attributes.uv;
+    const n = Math.max(1, Math.round(w / h));
+    for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * n);
+    return geo.toNonIndexed();
+  };
+  for (const side of [-1, 1]) {
+    let y = 0;
+    levels.forEach(([w, h, brick], i) => {
+      const x = side * (0.7 + w / 2);
+      const depth = w * 0.45;
+      if (brick && w > 0.8) {
+        for (const face of [-1, 1]) parts.push(panel(w * 0.62, h * 0.6).translate(x, y + h / 2, face * (depth + 0.015)));
+        parts.push(panel(w * 0.56, h * 0.6).rotateY(Math.PI / 2).translate(side * (0.7 + w + 0.015), y + h / 2, 0));
+      }
+      y += h;
+      if (i === 0 || (brick && w !== 0.85)) return;
+      const size = 0.42 + w * 0.26;
+      for (const face of [-1, 1]) {
+        addLeaf(side * (0.7 + w - size * 0.3), y, face * (depth - size * 0.3), side, face, size);
+        addLeaf(side * (0.7 + size * 0.1), y, face * (depth - size * 0.36), 0, face, size * 0.72);
+      }
+    });
+  }
+  const mat = dress(new MeshLambertMaterial({ color: '#b9ae98' }), 'carving', { relief: 1 });
+  return new Mesh(mergeGeometries(parts)!, mat);
+}
+
+/** Cloth of one tedung: the canopy with its ribs and gilded rim, and the hanging valance (cut-out scallops and fringe). */
+function tedungCloth(cloth: string, accent: string) {
+  const GOLD = '#e0a52c';
+  const PALE = '#ffdf86';
+  const lotus = (ctx: CanvasRenderingContext2D, x: number, y: number, s: number) => {
+    // Prada motif: a gilded lotus with five petals on a small base.
+    ctx.fillStyle = GOLD;
+    for (let k = -2; k <= 2; k++) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(k * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(0, -s * 0.62, s * 0.2, s * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = PALE;
+    ctx.beginPath();
+    ctx.arc(x, y - s * 0.12, s * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  const canopy = paint(
+    256,
+    128,
+    (ctx) => {
+      ctx.fillStyle = cloth;
+      ctx.fillRect(0, 0, 256, 128);
+      for (let i = 0; i < 4; i++) {
+        // Shade each panel towards its ribs, so the cloth looks stretched between them.
+        const g = ctx.createLinearGradient(i * 64, 0, i * 64 + 64, 0);
+        g.addColorStop(0, 'rgba(90,50,10,0.38)');
+        g.addColorStop(0.16, 'rgba(90,50,10,0)');
+        g.addColorStop(0.84, 'rgba(90,50,10,0)');
+        g.addColorStop(1, 'rgba(90,50,10,0.38)');
+        ctx.fillStyle = g;
+        ctx.fillRect(i * 64, 0, 64, 128);
+        lotus(ctx, i * 64 + 32, 96, 24);
+      }
+      ctx.fillStyle = accent;
+      ctx.fillRect(0, 106, 256, 8);
+      ctx.fillStyle = GOLD;
+      ctx.fillRect(0, 114, 256, 14);
+      ctx.fillRect(0, 0, 256, 16);
+    },
+    true,
+  );
+  const valance = paint(
+    256,
+    128,
+    (ctx) => {
+      ctx.clearRect(0, 0, 256, 128);
+      for (let i = 0; i < 4; i++) {
+        const x = i * 64;
+        // Fringe first, then the scalloped cloth over it.
+        for (let k = 0; k < 8; k++) {
+          const u = (k + 0.5) / 8;
+          ctx.fillStyle = k % 2 ? GOLD : PALE;
+          ctx.fillRect(x + k * 8, 60, 8, 34 + Math.sin(u * Math.PI) * 28);
+        }
+        const tongue = (grow: number, fill: string) => {
+          ctx.fillStyle = fill;
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, 66 + grow);
+          ctx.quadraticCurveTo(x + 32, 112 + grow, x + 64, 66 + grow);
+          ctx.lineTo(x + 64, 0);
+          ctx.fill();
+        };
+        tongue(6, GOLD);
+        tongue(0, accent);
+        tongue(-7, cloth);
+        lotus(ctx, x + 32, 66, 30);
+      }
+      ctx.fillStyle = GOLD;
+      ctx.fillRect(0, 0, 256, 12);
+      ctx.fillStyle = accent;
+      ctx.fillRect(0, 12, 256, 6);
+      ctx.fillStyle = PALE;
+      for (let i = 0; i < 16; i++) ctx.fillRect(i * 16 + 4, 3, 8, 6);
+    },
+    true,
+  );
+  const fabric = (map: Texture) => {
+    const mat = new MeshLambertMaterial({ map, side: DoubleSide, alphaTest: 0.5 });
+    mat.onBeforeCompile = (s) => {
+      s.fragmentShader = letLightThrough(s.fragmentShader, 0.22);
+    };
+    mat.customProgramCacheKey = () => 'tedung';
+    return mat;
+  };
+  return { canopy: fabric(canopy), valance: fabric(valance) };
+}
+
+/**
+ * Tedung, the ceremonial umbrella that stands in pairs beside a Balinese temple gate: three tiers of cloth with a
+ * scalloped, fringed valance, gold tassels, a tall gilded finial and poleng (black and white) cloth round the pole.
+ */
+function tedung(x: number, z: number, colour: string, accent: string) {
   const m = materials();
   const g = new Group();
-  const pole = new Mesh(new CylinderGeometry(0.04, 0.04, 2.4, 5), m.wood);
-  pole.position.y = 1.2;
-  const top = new Mesh(new ConeGeometry(0.62, 0.32, 10), m.gold);
-  top.position.y = 2.45;
-  const skirt = new Mesh(new CylinderGeometry(0.62, 0.62, 0.22, 10, 1, true), m.white);
-  skirt.position.y = 2.2;
-  g.add(pole, top, skirt);
+  const mats = tedungCloth(colour, accent);
+  const SEG = 16;
+  const tiers = [
+    { r: 0.86, y: 2.62, rise: 0.34, drop: 0.36 },
+    { r: 0.6, y: 3.02, rise: 0.27, drop: 0.28 },
+    { r: 0.37, y: 3.34, rise: 0.24, drop: 0.21 },
+  ];
+  const canopies: BufferGeometry[] = [];
+  const valances: BufferGeometry[] = [];
+  const gold: BufferGeometry[] = [];
+  for (const { r, y, rise, drop } of tiers) {
+    // The canopy dips between rim and top like stretched cloth.
+    const profile = [0, 0.25, 0.5, 0.75, 1].map((t) => new Vector2(r * (1 - t) + 0.03 * t, rise * (0.72 * t + 0.28 * t * t)));
+    const canopy = new LatheGeometry(profile, SEG * 2).translate(0, y, 0);
+    const valance = new CylinderGeometry(r, r * 1.05, drop, SEG * 2, 1, true).translate(0, y - drop / 2, 0);
+    for (const geo of [canopy, valance]) {
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setX(i, uv.getX(i) * (SEG / 4));
+    }
+    canopies.push(canopy);
+    valances.push(valance);
+    gold.push(new TorusGeometry(r, 0.016, 5, SEG * 2).rotateX(Math.PI / 2).translate(0, y, 0));
+  }
+  // Tassels on cords from the widest rim.
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2;
+    const [tx, tz] = [Math.cos(a) * 0.92, Math.sin(a) * 0.92];
+    gold.push(new CylinderGeometry(0.008, 0.008, 0.5, 4).translate(tx, 2.37, tz));
+    gold.push(new SphereGeometry(0.034, 7, 5).translate(tx, 2.12, tz));
+    gold.push(new CylinderGeometry(0.016, 0.042, 0.14, 7).translate(tx, 2.03, tz));
+  }
+  // Finial: stacked bulbs running out in a spire.
+  const finial = [[0.07, 0], [0.11, 0.04], [0.05, 0.09], [0.085, 0.14], [0.085, 0.18], [0.035, 0.24], [0.055, 0.29], [0.02, 0.36], [0.012, 0.5], [0, 0.6]];
+  gold.push(new LatheGeometry(finial.map(([r, y]) => new Vector2(r, y)), 10).translate(0, 3.55, 0));
+  for (const y of [0.5, 1.15, 2.0]) gold.push(new CylinderGeometry(0.058, 0.058, 0.06, 8).translate(0, y, 0));
+
+  const pole = new Mesh(new CylinderGeometry(0.035, 0.045, 3.6, 8), m.wood);
+  pole.position.y = 1.8;
+  const poleng = new Mesh(new CylinderGeometry(0.066, 0.085, 0.6, 10, 1, true), m.checker);
+  poleng.position.y = 0.82;
+  g.add(
+    pole,
+    poleng,
+    new Mesh(mergeGeometries(canopies)!, mats.canopy),
+    new Mesh(mergeGeometries(valances)!, mats.valance),
+    new Mesh(mergeGeometries(gold)!, m.gilt),
+  );
   g.position.set(x, 0, z);
   return g;
 }
@@ -783,13 +1243,73 @@ function bale(w = 2.3) {
     post.position.set(x, 0.9, z);
     g.add(post);
   }
-  const deck = new Mesh(new BoxGeometry(w, 0.18, w), m.wood);
+  const deck = new Mesh(new BoxGeometry(w, 0.18, w), m.planks);
   deck.position.y = 0.55;
-  const roof = new Mesh(new ConeGeometry(w * 0.98, 1.4, 4), m.thatch);
-  roof.position.y = 2.45;
-  roof.rotation.y = Math.PI / 4;
-  g.add(deck, roof);
-  return shadows(g);
+  boardUVs(deck.geometry, 0.6);
+  const roof = new Mesh(thatchRoof(w * 0.69, 1.4), m.thatch);
+  roof.position.y = 1.75;
+  // Clay finial (murda) that caps the four thatched slopes.
+  const cap = new Mesh(new CylinderGeometry(0.05, 0.17, 0.24, 4, 1), m.clay);
+  cap.position.y = 3.2;
+  cap.rotation.y = Math.PI / 4;
+  const knob = new Mesh(new SphereGeometry(0.075, 8, 6), m.clay);
+  knob.position.y = 3.36;
+  g.add(deck, roof, cap, knob);
+  return shadows(g, true, true);
+}
+
+/** Box UVs in metres for planked parts, with the boards running along the longest side. */
+function boardUVs(geo: BufferGeometry, density: number) {
+  geo.computeBoundingBox();
+  const size = geo.boundingBox!.getSize(new Vector3());
+  const alongZ = size.z > size.x;
+  const p = geo.attributes.position;
+  const n = geo.attributes.normal;
+  const uv: number[] = [];
+  for (let i = 0; i < p.count; i++) {
+    const long = alongZ ? p.getZ(i) : p.getX(i);
+    const wide = alongZ ? p.getX(i) : p.getZ(i);
+    // Edges show a thin strip of one board; end grain is too small to matter.
+    uv.push(long * density, Math.abs(n.getY(i)) > 0.5 ? wide * density : p.getY(i) * density + 0.12);
+  }
+  geo.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+}
+
+/**
+ * Four-sided thatched roof, `r` from the centre to the middle of each eave. UVs follow each slope in metres, so the
+ * straw runs straight down every side instead of fanning out, and the eaves have the thickness of real alang-alang.
+ */
+function thatchRoof(r: number, h: number) {
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const THICK = 0.16;
+  const slope = Math.hypot(r, h);
+  const D = 0.55;
+  for (let k = 0; k < 4; k++) {
+    const a = (k / 4) * Math.PI * 2;
+    const out = new Vector3(Math.sin(a), 0, Math.cos(a));
+    const side = new Vector3(Math.cos(a), 0, -Math.sin(a));
+    const at = (s: number, o: number, y: number) => out.clone().multiplyScalar(o).addScaledVector(side, s).setY(y);
+    const top = at(0, 0, h);
+    const l = at(-r, r, 0);
+    const rr = at(r, r, 0);
+    const li = at(-r * 0.93, r * 0.93, -THICK);
+    const ri = at(r * 0.93, r * 0.93, -THICK);
+    const inner = at(0, 0, h - THICK * 2);
+    const v = (p: Vector3, s: number, t: number) => {
+      pos.push(p.x, p.y, p.z);
+      uv.push(s * D + k * 0.31, t * D);
+    };
+    v(top, 0, slope), v(l, -r, 0), v(rr, r, 0);
+    v(l, -r, 0), v(li, -r, -THICK), v(ri, r, -THICK);
+    v(l, -r, 0), v(ri, r, -THICK), v(rr, r, 0);
+    v(inner, 0, slope), v(ri, r, 0), v(li, -r, 0);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  return g;
 }
 
 // ---------------------------------------------------------------- Skill Cargo: wooden crates stamped with tool logos
@@ -1024,14 +1544,16 @@ function crates(): Animated {
   return { group: shadows(g) };
 }
 
-function flagPole(mat: Material, height = 3.2): Animated {
+function flagPole(mat: MeshLambertMaterial, height = 3.2): Animated {
   const m = materials();
   const g = new Group();
   const pole = new Mesh(new CylinderGeometry(0.05, 0.06, height, 6), m.white);
   pole.position.y = height / 2;
-  const geo = new PlaneGeometry(1.2, 0.75, 6, 1);
+  const geo = new PlaneGeometry(1.2, 0.75, 10, 1);
   geo.translate(0.6, 0, 0);
-  const flag = new Mesh(geo, mat);
+  const fabric = cloth(mat.clone(), wind);
+  fabric.flatShading = false;
+  const flag = new Mesh(geo, fabric);
   flag.position.y = height - 0.4;
   g.add(pole, flag);
   shadows(g);
@@ -1072,6 +1594,8 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
   const peaks = {} as Record<ZoneId, number>;
 
   const leaves = new Batch();
+  const cores = new Batch();
+  const blooms = new Batch();
   const trunks = new Batch();
   const fronds = new Batch();
   const nuts = new Batch();
@@ -1082,6 +1606,8 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
   const c = new Color();
   const leafDark = new Color('#2f6a34');
   const leafLight = new Color('#94cf62');
+  const nutGreen = new Color('#8f9a3c');
+  const nutBrown = new Color('#8a5c2e');
   const blossom = ['#e85d9e', '#f6f0f4', '#f2a13a', '#f2d54b'];
 
   ZONES.forEach((zone, zi) => {
@@ -1108,7 +1634,10 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
 
     // Palms lean out over the beach.
     for (let i = 0; i < style.palms; i++) {
-      const p = spot(0.45, 0.82);
+      let p = spot(0.45, 0.82);
+      // Keep the view from the sea on the temple gate and its umbrellas open.
+      const front = Math.atan2(-zone.z, -zone.x);
+      for (let k = 0; zone.id === 'profile' && p && Math.cos(p.a - front) > 0.35 && k < 20; k++) p = spot(0.45, 0.82);
       if (!p) continue;
       const H = 4.2 + rand() * 2.2;
       o.position.set(p.wx, p.y - 0.15, p.wz);
@@ -1117,45 +1646,77 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
       o.updateMatrix();
       trunks.add(o.matrix);
       const top = new Vector3(TRUNK_BEND, 1, 0).applyMatrix4(o.matrix);
-      for (let f = 0; f < 8; f++) {
+      const FRONDS = 11;
+      for (let f = 0; f < FRONDS; f++) {
         o.position.copy(top);
-        o.rotation.set(0, (f / 8) * Math.PI * 2 + rand() * 0.5, 0.2 + rand() * 0.45);
-        o.scale.setScalar(2.2 + rand() * 0.8);
+        // Young fronds stand up in the middle, older ones hang lower; golden-angle steps keep the crown even.
+        const age = f / (FRONDS - 1);
+        o.rotation.set((rand() - 0.5) * 0.3, f * 2.4 + rand() * 0.4, 0.95 - age * 1.25 + (rand() - 0.5) * 0.2, 'YZX');
+        o.scale.setScalar((2.1 + rand() * 0.6) * (0.78 + 0.22 * Math.min(1, age * 2.5)));
         o.updateMatrix();
-        fronds.add(o.matrix, c.setHSL(0.27 + rand() * 0.05, 0.45, 0.42 + rand() * 0.1));
+        c.setHSL(0.22 + rand() * 0.06, 0.28, 0.82 + rand() * 0.1 - age * 0.12);
+        if (!QUALITY.lite || f % 5 !== 3) fronds.add(o.matrix, c);
       }
-      for (let k = 0; k < 3; k++) {
-        o.position.copy(top).add(new Vector3((rand() - 0.5) * 0.45, -0.22 - rand() * 0.1, (rand() - 0.5) * 0.45));
-        o.rotation.set(0, 0, 0);
-        o.scale.setScalar(1);
+      for (let k = 0; k < 5; k++) {
+        const a = (k / 5) * Math.PI * 2 + rand();
+        o.position.copy(top).add(new Vector3(Math.cos(a) * 0.23, -0.14 - rand() * 0.14, Math.sin(a) * 0.23));
+        o.rotation.set((rand() - 0.5) * 0.6, 0, (rand() - 0.5) * 0.6);
+        const size = 0.8 + rand() * 0.3;
+        o.scale.set(size, size * 1.18, size);
         o.updateMatrix();
-        nuts.add(o.matrix);
+        nuts.add(o.matrix, c.copy(nutGreen).lerp(nutBrown, rand()));
       }
     }
 
-    // Bushes made of many small leaves; some flower (bougainvillea, frangipani).
+    // Bushes: a few overlapping mounds of leafy twigs around a dark core; some flower (bougainvillea, frangipani).
     for (let i = 0; i < style.bushes; i++) {
       const p = spot(0.2, 0.72);
       if (!p) continue;
       const rb = 0.8 + rand() * 0.9;
-      const flowering = rand() < 0.35;
-      const centre = new Vector3(p.wx, p.y + 0.25 + rb * 0.35, p.wz);
-      const n = Math.round(30 + rb * 36);
-      for (let k = 0; k < n; k++) {
-        const th = rand() * Math.PI * 2;
-        const ph = Math.acos(1 - rand() * 1.2);
-        const d = new Vector3(Math.sin(ph) * Math.cos(th), Math.cos(ph) * 0.8, Math.sin(ph) * Math.sin(th));
-        const pos = centre.clone().addScaledVector(d, rb * (0.55 + 0.45 * Math.cbrt(rand())));
-        o.position.copy(pos);
-        o.scale.setScalar(1);
-        o.rotation.set(0, 0, 0);
-        o.lookAt(pos.x + d.x, pos.y + d.y, pos.z + d.z);
-        o.rotateZ(rand() * Math.PI * 2);
-        o.scale.setScalar((0.5 + rand() * 0.35) * (0.8 + rb * 0.25));
+      const bloom = rand() < 0.45 ? blossom[Math.floor(rand() * blossom.length)] : null;
+      const turn = rand() * Math.PI * 2;
+      const mounds = [0, 1, 2].map((k) => {
+        const a = turn + (k * Math.PI * 2) / 3 + rand() * 0.6;
+        const off = k ? rb * (0.55 + rand() * 0.2) : rb * 0.12;
+        const r = rb * (k ? 0.5 + rand() * 0.16 : 0.74);
+        const x = p.wx + Math.cos(a) * off;
+        const z = p.wz + Math.sin(a) * off;
+        // Each mound sits on its own patch of ground, so bushes follow the slope.
+        return { at: new Vector3(x, s.height(x - zone.x, z - zone.z) + r * 0.3, z), r };
+      });
+      for (const mound of mounds) {
+        o.position.copy(mound.at);
+        o.rotation.set(0, rand() * 6.28, 0);
+        o.scale.set(mound.r * 0.86, mound.r * 0.78, mound.r * 0.86);
         o.updateMatrix();
-        c.copy(leafDark).lerp(leafLight, clamp01(0.35 + d.y * 0.6 + (rand() - 0.5) * 0.35));
-        if (flowering && rand() < 0.24) c.set(blossom[Math.floor(rand() * blossom.length)]);
-        leaves.add(o.matrix, c);
+        cores.add(o.matrix);
+        const n = Math.round(11 + mound.r * mound.r * 38);
+        for (let k = 0; k < n; k++) {
+          // Even spread over the dome (golden spiral), then shaken a little.
+          const y = 1 - ((k + 0.5) / n) * 1.25;
+          const a = k * 2.39996 + rand() * 0.5;
+          const ring = Math.sqrt(1 - y * y);
+          const d = new Vector3(Math.cos(a) * ring, y, Math.sin(a) * ring);
+          const pos = mound.at.clone().add(d.clone().multiplyScalar(mound.r * (0.84 + rand() * 0.16)).setY(d.y * mound.r * 0.86));
+          if (mounds.some((other) => other !== mound && pos.distanceTo(other.at) < other.r * 0.78)) continue;
+          o.position.copy(pos);
+          o.scale.setScalar(1);
+          o.rotation.set(0, 0, 0);
+          o.lookAt(pos.x + d.x + (rand() - 0.5) * 0.5, pos.y + d.y + 0.25, pos.z + d.z + (rand() - 0.5) * 0.5);
+          o.rotateZ(rand() * Math.PI * 2);
+          o.scale.setScalar(0.85 + rand() * 0.4);
+          o.updateMatrix();
+          // Darker towards the ground, fresh growth on top.
+          c.copy(leafDark).lerp(leafLight, clamp01(0.3 + d.y * 0.55 + (rand() - 0.5) * 0.3));
+          if (!QUALITY.lite) leaves.add(o.matrix, c);
+          else if (k % 3) leaves.add(o.matrix.scale(new Vector3(1.2, 1.2, 1.2)), c);
+          if (bloom && d.y > -0.1 && rand() < 0.5) {
+            o.position.addScaledVector(d, 0.2 + rand() * 0.1);
+            o.scale.setScalar(0.9 + rand() * 0.6);
+            o.updateMatrix();
+            blooms.add(o.matrix, c.set(bloom).offsetHSL(0, 0, (rand() - 0.5) * 0.08));
+          }
+        }
       }
     }
 
@@ -1170,7 +1731,7 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
       o.updateMatrix();
       tufts.add(o.matrix, c.setScalar(0.85 + rand() * 0.3));
       if (rand() < 0.22) {
-        o.position.y += 0.5 * sc;
+        o.position.y += 0.42 * sc;
         o.scale.setScalar(0.8 + rand() * 0.5);
         o.updateMatrix();
         flowers.add(o.matrix, c.set(blossom[Math.floor(rand() * blossom.length)]));
@@ -1197,7 +1758,12 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
     const facing = Math.atan2(-zone.x, -zone.z); // towards the spawn at the world centre
     switch (zone.id) {
       case 'profile':
-        place(candiBentar(), 0, 0, facing);
+        place(
+          candiBentar((x, z) => ground(x * Math.cos(facing) + z * Math.sin(facing), z * Math.cos(facing) - x * Math.sin(facing)) - ground(0, 0)),
+          0,
+          0,
+          facing,
+        );
         break;
       case 'projects':
         place({ group: bale(2.4) }, -2.2, 1.6, 0.3);
@@ -1217,7 +1783,8 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
         const r1 = s.radius(a) * 1.12;
         const jetty = new Group();
         const len = r1 - r0;
-        const deck = new Mesh(new BoxGeometry(1.5, 0.14, len), m.wood);
+        const deck = new Mesh(new BoxGeometry(1.5, 0.14, len), m.planks);
+        boardUVs(deck.geometry, 0.6);
         deck.position.set(0, 0.62, len / 2);
         jetty.add(deck);
         for (let k = 0; k <= 3; k++) {
@@ -1246,23 +1813,26 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
 
   group.add(trunks.build(trunkGeometry(), m.trunk));
   group.add(fronds.build(frondGeometry(), m.frond));
-  group.add(nuts.build(new SphereGeometry(0.16, 6, 4), m.nut));
-  group.add(leaves.build(new PlaneGeometry(1, 1), m.leaf));
+  group.add(nuts.build(new SphereGeometry(0.15, 7, 5), m.nut));
+  group.add(leaves.build(twigGeometry(), m.leaf, false));
+  // The dark cores cast the bushes' shadows; thousands of single leaves would double the cost for the same blur.
+  group.add(cores.build(new IcosahedronGeometry(1, 1), m.bushCore));
+  group.add(blooms.build(blossomGeometry(), m.bloom, false));
   group.add(tufts.build(tuftGeometry(), m.tuft, false));
-  group.add(flowers.build(new IcosahedronGeometry(0.09, 0), m.flower, false));
+  group.add(flowers.build(blossomGeometry().rotateX(-Math.PI / 2), m.bloom, false));
   group.add(pebbles.build(rockGeometry(4, 1), m.rock));
 
   // Rocks in open water, partly submerged.
   const rand = rng(99);
-  const seaRockBatch = new Batch();
+  const seaRockBatches = [new Batch(), new Batch()]; // two different boulders
   for (const r of seaRocks) {
     o.position.set(r.x, -0.25, r.z);
     o.rotation.set(rand() * 0.5, rand() * 6.28, rand() * 0.5);
     o.scale.set(r.r * 1.05, r.r * (0.8 + rand() * 0.6), r.r * 1.05);
     o.updateMatrix();
-    seaRockBatch.add(o.matrix);
+    seaRockBatches[Math.floor(rand() * 2)].add(o.matrix);
   }
-  group.add(seaRockBatch.build(rockGeometry(9, 2), m.rock));
+  seaRockBatches.forEach((b, i) => group.add(b.build(rockGeometry(i ? 23 : 9, 4), m.rock)));
 
   return { group, peaks, update: (t) => updates.forEach((u) => u(t)) };
 }
@@ -1590,7 +2160,8 @@ function squareSail(width: number, height: number, map: Texture) {
     p.setZ(i, -(1 - u * u) * (1 - 0.35 * v * v) * width * 0.16);
   }
   geo.computeVertexNormals();
-  return new Mesh(geo, new MeshLambertMaterial({ map, side: DoubleSide }));
+  // Canvas lets the sun through: the side in shade glows softly instead of going grey.
+  return new Mesh(geo, new MeshLambertMaterial({ map, side: DoubleSide, emissive: '#ffdca0', emissiveMap: map, emissiveIntensity: 0.3 }));
 }
 
 /**
@@ -1861,10 +2432,13 @@ export function createShip() {
   const slope = Math.atan2(RH, CW / 2 + 0.1);
   const slab = Math.hypot(RH, CW / 2 + 0.1) + 0.06;
   const tiles = tileTexture();
-  tiles.repeat.set(2.5, 2);
-  const roofMat = new MeshLambertMaterial({ map: tiles });
+  const roofMat = dress(new MeshLambertMaterial({ map: tiles }), 'rooftile', { tint: '#efe2da' });
   for (const s of [-1, 1]) {
-    const r = new Mesh(new BoxGeometry(slab, 0.07, CD + 0.28), roofMat);
+    const slabGeo = new BoxGeometry(slab, 0.07, CD + 0.28);
+    const sp = slabGeo.attributes.position;
+    // Courses run along the ridge, each tile hanging down the slope.
+    for (let i = 0; i < sp.count; i++) slabGeo.attributes.uv.setXY(i, sp.getZ(i) * 1.5, -s * sp.getX(i) * 1.5 + sp.getY(i));
+    const r = new Mesh(slabGeo, roofMat);
     r.rotation.z = -s * slope;
     r.position.set((s * slab * Math.cos(slope)) / 2, WALL + RH / 2 + 0.03, 0);
     cabin.add(inked(r, 0.02));
@@ -2088,69 +2662,14 @@ export function createShip() {
 // ---------------------------------------------------------------- sky (same look as the share poster)
 
 /**
- * Soft cartoon cumulus painted on a canvas, exactly like the poster's clouds: shaded puffs lit from the upper
- * left on a blue-grey belly, the lower part tinted by the sea, edges softened.
- */
-function cloudTexture(seed: number) {
-  const W = 512;
-  const H = 288;
-  const c = document.createElement('canvas');
-  c.width = W;
-  c.height = H;
-  const g = c.getContext('2d')!;
-  const x = W / 2;
-  const y = H * 0.56;
-  const R0 = 92;
-  const jitter = (i: number) => (hash2(i, seed, 61) - 0.5) * 0.22;
-  const puffs = [
-    [-1.35, 0.25, 0.5],
-    [-0.75, -0.05, 0.72],
-    [0.0, -0.38, 0.92],
-    [0.78, -0.12, 0.74],
-    [1.35, 0.22, 0.52],
-    [-0.3, 0.28, 0.62],
-    [0.5, 0.3, 0.6],
-  ].map(([px, py, r], i) => [px + jitter(i), py + jitter(i + 9), r * (1 + jitter(i + 19))]);
-  g.filter = 'blur(2px)';
-  g.fillStyle = '#bcd6e8';
-  g.beginPath();
-  g.ellipse(x, y + R0 * 0.42, R0 * 1.75, R0 * 0.42, 0, 0, Math.PI * 2);
-  g.fill();
-  for (const [px, py, r] of puffs) {
-    const cx = x + px * R0;
-    const cy = y + py * R0;
-    const rr = r * R0;
-    const gg = g.createRadialGradient(cx - rr * 0.35, cy - rr * 0.45, rr * 0.08, cx, cy + rr * 0.1, rr * 1.02);
-    gg.addColorStop(0, '#ffffff');
-    gg.addColorStop(0.55, '#f7fbfd');
-    gg.addColorStop(0.85, '#dfecf5');
-    gg.addColorStop(1, '#c9deec');
-    g.fillStyle = gg;
-    g.beginPath();
-    g.arc(cx, cy, rr, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.filter = 'none';
-  g.globalCompositeOperation = 'source-atop';
-  const bel = g.createLinearGradient(0, y - R0 * 0.1, 0, y + R0 * 0.85);
-  bel.addColorStop(0, 'rgba(150,190,215,0)');
-  bel.addColorStop(1, 'rgba(150,190,215,0.55)');
-  g.fillStyle = bel;
-  g.fillRect(0, y - R0 * 0.1, W, R0);
-  const t = new CanvasTexture(c);
-  t.colorSpace = SRGBColorSpace;
-  return t;
-}
-
-/**
- * The sky dome: deep blue overhead fading through light blue into the fog colour at the horizon (so distant
- * islands and the sea melt into it), with a ring of soft cumulus. It follows the camera, so it is always "far".
- * `setStorm(color, k)` greys it out towards the storm colour.
+ * The sky dome: deep blue overhead fading into the fog colour at the horizon (so distant islands and the sea melt
+ * into it), the sun with its glow, and two rings of cumulus: small pale ones far off, big ones nearer.
+ * It follows the camera, so it is always "far". `setStorm(k)` greys it out.
  */
 export function createSky(horizon: string) {
   const uniforms = {
-    uTop: { value: new Color('#2f9fe0') },
-    uMid: { value: new Color('#7fcdef') },
+    uTop: { value: new Color('#2c86d8') },
+    uMid: { value: new Color('#79c1ee') },
     uHorizon: { value: new Color(horizon) },
     uStorm: { value: new Color('#46505b') },
     uStormK: { value: 0 },
@@ -2162,16 +2681,24 @@ export function createSky(horizon: string) {
       side: BackSide,
       depthWrite: false,
       fog: false,
-      vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
         uniform vec3 uTop, uMid, uHorizon, uStorm; uniform float uStormK; varying vec3 vDir;
+        ${AIR_GLSL}
         void main() {
-          float h = vDir.y;
-          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.2, h));
-          col = mix(col, uTop, smoothstep(0.16, 0.62, h));
+          vec3 dir = normalize(vDir);
+          float h = dir.y;
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.17, h));
+          col = mix(col, uTop, smoothstep(0.08, 0.6, h));
           col = mix(col, uStorm, uStormK);
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
+          gl_FragColor.rgb = airTint(gl_FragColor.rgb, dir);
+          // The disc and the bright haze right around it.
+          float s = max(dot(dir, AIR_SUN), 0.0);
+          float clear = 1.0 - smoothstep(0.0, 0.5, uStormK);
+          gl_FragColor.rgb += vec3(1.0, 0.86, 0.6) * (pow(s, 1400.0) * 0.22 + pow(s, 160.0) * 0.1) * clear;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 1.0, 0.97), smoothstep(0.99955, 0.99975, s) * clear);
         }`,
     }),
   );
@@ -2179,33 +2706,17 @@ export function createSky(horizon: string) {
   dome.frustumCulled = false;
   const group = new Group();
   group.add(dome);
-  const clouds = new Group();
-  const tex = [0, 1, 2].map(cloudTexture);
-  const mats = tex.map((map) => new SpriteMaterial({ map, fog: false, depthWrite: false, transparent: true }));
-  const N = 14;
-  for (let i = 0; i < N; i++) {
-    const a = (i / N) * Math.PI * 2 + (hash2(i, 3, 71) - 0.5) * 0.35;
-    const elev = 0.07 + hash2(i, 5, 71) * 0.2; // radians above the horizon
-    const dist = 300;
-    const s = new Sprite(mats[i % 3]);
-    const size = 70 + hash2(i, 7, 71) * 60;
-    s.scale.set(size, size * (288 / 512), 1);
-    s.position.set(Math.cos(a) * Math.cos(elev) * dist, Math.sin(elev) * dist, Math.sin(a) * Math.cos(elev) * dist);
-    s.renderOrder = -1;
-    s.userData.sky = true;
-    clouds.add(s);
-  }
-  group.add(clouds);
-  const white = new Color('#ffffff');
+  const clouds = createClouds();
+  group.add(clouds.mesh);
   return {
     group,
     update(cameraPos: Vector3, dt: number) {
       group.position.copy(cameraPos);
-      clouds.rotation.y += dt * 0.004; // slow drift
+      clouds.update(dt, cameraPos);
     },
     setStorm(k: number) {
       uniforms.uStormK.value = k;
-      for (const m of mats) m.color.copy(white).lerp(uniforms.uStorm.value, k * 0.8);
+      clouds.setStorm(uniforms.uStorm.value, k);
     },
   };
 }
@@ -2344,9 +2855,9 @@ export function createMonument(name: string, role: string) {
   const width = bb.max.x - bb.min.x;
   {
     const nor = lettersGeo.attributes.normal;
-    const face = new Color('#fbf1da');
-    const gild = new Color('#e8b54a');
-    const side = new Color('#b8875a');
+    const face = new Color('#fff4dd');
+    const gild = new Color('#f2b93f');
+    const side = new Color('#c08f5f');
     const col: number[] = [];
     for (let i = 0; i < nor.count; i++) {
       const nz = nor.getZ(i);
@@ -2355,19 +2866,20 @@ export function createMonument(name: string, role: string) {
     }
     lettersGeo.setAttribute('color', new Float32BufferAttribute(col, 3));
   }
-  const letters = new Mesh(lettersGeo, new MeshLambertMaterial({ vertexColors: true, map: t.grain }));
+  // The faint emissive stands in for light bounced off the sea: the faces look away from the sun and must stay readable.
+  const letters = new Mesh(lettersGeo, dress(new MeshLambertMaterial({ vertexColors: true, map: t.grain, emissive: '#4d4638' }), 'limestone', { density: 0.5, relief: 0.6 }));
   group.add(letters);
 
   // Plinth: a long stone slab with a mossy top, sitting in the water.
-  const plinth = new Mesh(new BoxGeometry(width + 2.4, 2.2, 3.2, 24, 2, 3), new MeshLambertMaterial({ color: '#a39d8e' }));
+  const plinth = new Mesh(new BoxGeometry(width + 2.4, 2.2, 3.2, 24, 2, 3), stoneMaterial());
   plinth.position.y = plinthTop - 1.1;
-  const top = new Mesh(new BoxGeometry(width + 2.0, 0.18, 2.8, 24, 1, 3), new MeshLambertMaterial({ color: '#7f9a56' }));
+  const top = new Mesh(new BoxGeometry(width + 2.0, 0.18, 2.8, 24, 1, 3), dress(new MeshLambertMaterial({ color: '#7f9a56' }), 'grass', { density: 0.6, tint: '#8fa860', relief: 0.5 }));
   top.position.y = plinthTop - 0.05;
   group.add(plinth, top);
 
   // Candi-style pillars with lanterns at both ends.
-  const brick = new MeshLambertMaterial({ color: '#c0603f' });
-  const stone = new MeshLambertMaterial({ color: '#a39d8e' });
+  const brick = brickMaterial();
+  const stone = stoneMaterial();
   for (const s of [-1, 1]) {
     const pillar = new Group();
     const tiers: [number, number, Material][] = [

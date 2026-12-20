@@ -35,7 +35,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Soundtrack } from './audio';
 import { drawFlag, flagIcon, stormIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
 import { createArrow, createDolphins, createKraken, createRaceCourse, createStormWall, STORM_START } from './fun';
-import { detectTouchUI, Input } from './input';
+import { Input } from './input';
 import {
   approachPoint,
   buildMarkers,
@@ -61,16 +61,18 @@ import {
   type ZoneId,
 } from './layout';
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider } from './sim';
+import { QUALITY, ResolutionGovernor } from './quality';
+import { paintedSteel } from './surfaces';
 import { UI } from './ui';
 import { buildMissions, Missions, type MissionCtx, type MissionMode } from './missions';
 import { fetchLeaderboard, leaderboardOnline, shortName, submitTime } from './leaderboard';
 import { createRaceOffice } from './raceOffice';
 import type { RaceId } from './layout';
-import { buildShoreField, createWater, damping, SUN_DIR, waveSample, type WaveSample } from './water';
+import { FOG, SUN_DIR } from './air';
+import { buildShoreField, createWater, damping, waveSample, type WaveSample } from './water';
 import { buildWorld, createBlobShadow, createMonument, createShip, createSky, texturize, createWake, wind } from './world';
 
 const NO_CONTROLS = { throttle: 0, steer: 0, boost: false };
-const FOG = { color: '#b9e2e2', near: 80, far: 215 };
 
 
 function scatterRocks(count: number, avoid: readonly { x: number; z: number }[]): CircleCollider[] {
@@ -103,23 +105,27 @@ function scatterRocks(count: number, avoid: readonly { x: number; z: number }[])
  */
 function createBuoys(markers: readonly Marker[]) {
   const n = markers.length;
+  const ROUND = QUALITY.lite ? 16 : 28;
   const white = new Color('#ffffff');
   const dark = new Color('#4a3a36');
+  const slime = new Color('#6f7f52');
+  const damp = new Color('#c3c8ae');
   // Float.
   const floatGeo = new LatheGeometry(
-    [[0, -0.55], [0.55, -0.5], [0.8, -0.3], [0.86, 0], [0.84, 0.2], [0.62, 0.36], [0.3, 0.42], [0, 0.43]].map(([x, y]) => new Vector2(x, y)),
-    28,
+    [[0, -0.55], [0.55, -0.5], [0.8, -0.3], [0.84, -0.14], [0.858, -0.02], [0.86, 0.06], [0.84, 0.2], [0.76, 0.29], [0.62, 0.36], [0.3, 0.42], [0, 0.43]].map(([x, y]) => new Vector2(x, y)),
+    ROUND,
   );
   const fc: number[] = [];
   const fp = floatGeo.attributes.position;
   for (let i = 0; i < fp.count; i++) {
-    const c = fp.getY(i) < -0.12 ? dark : white;
+    const y = fp.getY(i);
+    const c = y < -0.2 ? dark : y < -0.1 ? slime : y < 0 ? damp : white; // algae and damp around the waterline
     fc.push(c.r, c.g, c.b);
   }
   floatGeo.setAttribute('color', new Float32BufferAttribute(fc, 3));
   floatGeo.computeVertexNormals();
   // Reflective band round the float.
-  const bandGeo = new CylinderGeometry(0.875, 0.875, 0.14, 28, 1, true).translate(0, 0.08, 0);
+  const bandGeo = new CylinderGeometry(0.875, 0.875, 0.14, ROUND, 1, true).translate(0, 0.08, 0);
   // Lattice tower: four legs, two rings and a small platform, merged.
   const parts: BufferGeometry[] = [];
   const legs = 4;
@@ -159,9 +165,9 @@ function createBuoys(markers: readonly Marker[]) {
   ])!;
   const lensGeo = new CylinderGeometry(0.13, 0.13, 0.26, 12).translate(0, 2.51, 0);
 
-  const floatM = new InstancedMesh(floatGeo, new MeshLambertMaterial({ vertexColors: true }), n);
-  const band = new InstancedMesh(bandGeo, new MeshLambertMaterial({ color: '#fbf7ee', side: DoubleSide }), n);
-  const tower = new InstancedMesh(towerGeo, new MeshLambertMaterial({ color: '#ffffff' }), n);
+  const floatM = new InstancedMesh(floatGeo, paintedSteel({}, true), n);
+  const band = new InstancedMesh(bandGeo, paintedSteel({ tint: '#fbf7ee' }), n);
+  const tower = new InstancedMesh(towerGeo, paintedSteel(), n);
   const lantern = new InstancedMesh(lanternGeo, new MeshLambertMaterial({ color: '#2f3438' }), n);
   const lens = new InstancedMesh(lensGeo, new MeshLambertMaterial({ color: '#ffffff', emissive: '#6a5a40' }), n);
   const color = new Color();
@@ -240,11 +246,14 @@ export interface Game {
   input: Input;
 }
 
+/** Light strengths in fair weather: a warm sun against cool fill from the sky, so shadows read blue. */
+const SUN = 2.9;
+const HEMI = 1.3;
+
 export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, onProgress: (p: number) => void): Promise<Game> {
-  const touch = detectTouchUI();
-  const dprCap = Math.min(devicePixelRatio || 1, 2);
-  const renderer = new WebGLRenderer({ canvas, antialias: dprCap < 2, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(dprCap);
+  let dpr = Math.min(devicePixelRatio || 1, QUALITY.maxDpr);
+  const renderer = new WebGLRenderer({ canvas, antialias: dpr < 2, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(dpr);
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFSoftShadowMap;
@@ -252,15 +261,14 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const scene = new Scene();
   scene.background = new Color(FOG.color);
   scene.fog = new Fog(FOG.color, FOG.near, FOG.far);
-  // Blue gradient sky with soft cumulus (the share poster's sky); its horizon is the fog colour.
+  // Blue gradient sky with the sun and soft cumulus; its horizon is the fog colour.
   const sky = createSky(FOG.color);
   scene.add(sky.group);
-  const hemi = new HemisphereLight('#fff3dc', '#3d8a86', 1.45);
+  const hemi = new HemisphereLight('#d3e6ff', '#7d9a78', HEMI);
   scene.add(hemi);
-  const sun = new DirectionalLight('#ffe8c2', 2.1);
+  const sun = new DirectionalLight('#ffe0b0', SUN);
   sun.castShadow = true;
-  const sm = touch ? 1024 : 2048;
-  sun.shadow.mapSize.set(sm, sm);
+  sun.shadow.mapSize.set(QUALITY.shadowMap, QUALITY.shadowMap);
   Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 1, far: 170 });
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.05;
@@ -943,8 +951,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       Object.assign(scene.fog!, { near, far });
       water.uniforms.uFogNear.value = near;
       water.uniforms.uFogFar.value = far;
-      hemi.intensity = 1.45 * (1 - 0.5 * stormT) + (flash > 0 ? 2.2 : 0);
-      sun.intensity = 2.1 * (1 - 0.6 * stormT);
+      hemi.intensity = HEMI * (1 - 0.5 * stormT) + (flash > 0 ? 2.2 : 0);
+      sun.intensity = SUN * (1 - 0.6 * stormT);
       stormEl.style.opacity = String(stormT);
     }
     if (running && !sinking && stormT > 0.05 && !stormWarned) {
@@ -1080,17 +1088,38 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
   };
 
+  // Shadows are half the work of a frame: the light version redraws them every second one and skips small parts.
+  renderer.shadowMap.autoUpdate = false;
+  let drawn = 0;
+  const draw = () => {
+    renderer.shadowMap.needsUpdate = drawn++ % QUALITY.shadowEvery === 0;
+    renderer.render(scene, camera);
+  };
+  if (QUALITY.lite) {
+    const size = new Vector3();
+    scene.updateMatrixWorld();
+    scene.traverse((o) => {
+      const mesh = o as Mesh;
+      if (!mesh.isMesh || !mesh.castShadow || (mesh as InstancedMesh).isInstancedMesh) return;
+      if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      if (mesh.geometry.boundingSphere!.radius * mesh.getWorldScale(size).x < 0.6) mesh.castShadow = false;
+    });
+  }
+  const governor = QUALITY.lite ? new ResolutionGovernor(dpr, Math.min(dpr, QUALITY.minDpr)) : null;
+
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
     const dt = Math.min((now - last) / 1000, 0.1); // clamp after hitches/tab switches
     last = now;
     update(dt);
-    renderer.render(scene, camera);
+    draw();
+    const ratio = running ? governor?.sample(dt) : null;
+    if (ratio) renderer.setPixelRatio((dpr = ratio));
     if (fpsEl) {
       frames++;
       fpsTime += dt;
       if (fpsTime > 0.5) {
-        fpsEl.textContent = `${Math.round(frames / fpsTime)} fps · ${renderer.info.render.calls} calls · ${Math.round(renderer.info.render.triangles / 1000)}k tris`;
+        fpsEl.textContent = `${Math.round(frames / fpsTime)} fps · ${renderer.info.render.calls} calls · ${Math.round(renderer.info.render.triangles / 1000)}k tris · ${QUALITY.lite ? 'lite' : 'full'} ${dpr.toFixed(2)}x`;
         frames = fpsTime = 0;
       }
     }
@@ -1109,7 +1138,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   // Warm up shaders and draw one frame now so the start does not stutter.
   update(0);
   renderer.compile(scene, camera);
-  renderer.render(scene, camera);
+  draw();
   applyReveal(0); // hide the world: only the small ship in its ring shows until the start
   onProgress(1);
   // Render the waiting scene right away (the ship bobs in its ring behind the start prompt).
@@ -1122,7 +1151,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
         boat, race, markers, RACES, KRAKEN, ZONES, SPAWN, RACE_BOARD, camera,
         get time() { return time; },
         get sinking() { return sinking; },
-        advance(dt: number) { update(dt); renderer.render(scene, camera); },
+        advance(dt: number) { update(dt); draw(); },
         setControls(f: typeof promoCtl) { promoCtl = f; },
         setCamera(f: typeof promoCam) { promoCam = f; },
         setRaces(on: boolean) { promoRaces = on; },
