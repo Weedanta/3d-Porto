@@ -638,7 +638,7 @@ export function createStormWall() {
   const group = new Group();
   group.add(mesh);
 
-  // Inside the storm: a toon fog over the whole view, in soft banded wisps, thick enough to swallow the ship.
+  // Inside the storm: a fog over the whole view, in soft wisps, thick enough to swallow the ship.
   const veilUniforms = {
     uNoise: { value: cloudNoise() },
     uTime: { value: 0 },
@@ -666,8 +666,8 @@ export function createStormWall() {
           vec2 p = vUv * vec2(1.6, 1.0);
           float a = texture2D(uNoise, p * 0.45 + uOffset.xz * 0.006 + vec2(uTime * 0.012, 0.0)).r;
           float b = texture2D(uNoise, p * 0.9 + uOffset.xz * 0.01 - vec2(0.0, uTime * 0.018)).g;
-          // Three flat bands instead of smooth noise: reads as cartoon cloud, like the islands' flat shading.
-          float wisps = floor(clamp(a * 0.65 + b * 0.35, 0.0, 0.999) * 3.0) / 2.0;
+          // Drifting thick and thin patches with soft edges, like the clouds around them.
+          float wisps = smoothstep(0.25, 0.75, a * 0.65 + b * 0.35);
           float edge = smoothstep(0.2, 0.75, length(vUv - 0.5));
           float alpha = uAmount * mix(0.78, 1.0, wisps * 0.6 + edge * 0.4);
           vec3 col = uColor * (0.94 + wisps * 0.1) + uFlash * vec3(0.45, 0.5, 0.65);

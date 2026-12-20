@@ -1,7 +1,8 @@
 /**
- * The clouds in the sky. Each one is built from a few cards of Blender-rendered cumulus that slide past each other,
- * and the shader keeps moving and eating away their outline. So a cloud drifts with the wind, swells, frays and
- * slowly turns into another shape, and its edge stays crisp however large it is on screen. One draw call for all.
+ * The clouds in the sky. Nothing here is a picture: every cloud is a heap of ten round puffs in 3D, drawn on one card.
+ * The shader works out which puff is in front at each pixel and how the sun falls on it, so a cloud has real volume.
+ * The heap turns slowly, its puffs swell and sink one by one, and it shows another side as the ship sails past.
+ * One draw call for all. (The storm wall in fun.ts still uses the cumulus rendered in Blender.)
  */
 import {
   Color,
@@ -17,9 +18,9 @@ import {
   RGBAFormat,
   ShaderMaterial,
   Vector3,
-  type Texture,
+  Vector4,
 } from 'three';
-import { AIR_GLSL } from './air';
+import { AIR_GLSL, SUN_DIR } from './air';
 import { rng } from './layout';
 import { QUALITY } from './quality';
 import { loadImage } from './surfaces';
@@ -28,7 +29,7 @@ import { loadImage } from './surfaces';
 export const loadClouds = () => loadImage('clouds');
 export const CLOUD_ASPECT = 288 / 512;
 
-/** Tileable fbm value noise, two independent fields in R and G, sampled by the cloud shaders. */
+/** Tileable noise for the cloud shaders: two fields of soft fbm in R and G, round cauliflower heads in B. */
 export function cloudNoise(size = 128) {
   const rand = rng(4242);
   const grid = (cells: number) => Float32Array.from({ length: cells * cells }, () => rand());
@@ -50,6 +51,19 @@ export function cloudNoise(size = 128) {
     [4, 8, 16, 32],
     [6, 12, 24, 48],
   ].map((sizes) => sizes.map((c) => ({ c, g: grid(c) })));
+  // Heads: every cell holds one dome, small domes sit on the big ones.
+  const domes = [9, 20].map((cells) => ({ cells, at: Float32Array.from({ length: cells * cells * 2 }, () => rand()) }));
+  const dome = ({ cells, at }: (typeof domes)[number], x: number, y: number) => {
+    const ix = Math.floor(x * cells);
+    const iy = Math.floor(y * cells);
+    let near = 9;
+    for (let j = iy - 1; j <= iy + 1; j++)
+      for (let i = ix - 1; i <= ix + 1; i++) {
+        const k = (((j + cells) % cells) * cells + ((i + cells) % cells)) * 2;
+        near = Math.min(near, (i + at[k] - x * cells) ** 2 + (j + at[k + 1] - y * cells) ** 2);
+      }
+    return Math.max(0, 1 - near);
+  };
   const data = new Uint8Array(size * size * 4);
   for (let y = 0; y < size; y++)
     for (let x = 0; x < size; x++) {
@@ -65,6 +79,7 @@ export function cloudNoise(size = 128) {
         }
         data[i + ch] = MathUtils.clamp(((v / total - 0.5) * 1.9 + 0.5) * 255, 0, 255);
       });
+      data[i + 2] = (0.7 * dome(domes[0], x / size, y / size) + 0.3 * dome(domes[1], x / size, y / size)) * 255;
       data[i + 3] = 255;
     }
   const tex = new DataTexture(data, size, size, RGBAFormat);
@@ -76,73 +91,85 @@ export function cloudNoise(size = 128) {
   return tex;
 }
 
-const SKY = 300; // distance of the cards; they follow the camera, so this only has to be behind everything
+const PUFFS = 10;
+const SHAPES = 6;
 
-interface Card {
-  /** Bearing and height above the horizon, in radians. */
-  angle: number;
-  elev: number;
-  size: number;
-  cell: number;
-  /** Radians per second along the horizon: near clouds pass faster than far ones. */
-  drift: number;
-  alpha: number;
-  seed: number;
-  /** How far this card slides around its cloud's centre, as a fraction of its size. */
-  slide: number;
+/** Puffs of one cloud, about 2 units wide on a base at y = 0: (x, y, z, radius). A row of big ones, smaller on top. */
+function heap(rand: () => number): Vector4[] {
+  const tall = 0.7 + rand() * 0.6;
+  const lean = (rand() - 0.5) * 0.5; // where the highest part is
+  const puffs: Vector4[] = [];
+  for (let i = 0; i < 5; i++) {
+    const x = -0.74 + i * 0.37 + (rand() - 0.5) * 0.14;
+    const mid = 1 - Math.min(1, Math.abs(x - lean) / 1.15);
+    const r = 0.2 + 0.2 * mid + rand() * 0.05;
+    puffs.push(new Vector4(x, r * 0.62, (i % 2 ? 0.26 : -0.2) + (rand() - 0.5) * 0.2, r));
+  }
+  for (let i = 0; i < 3; i++) {
+    const r = 0.2 + rand() * 0.1;
+    puffs.push(new Vector4(lean + (i - 1) * 0.3 + (rand() - 0.5) * 0.12, (i === 1 ? 0.52 : 0.4) * tall + rand() * 0.08, (rand() - 0.5) * 0.36, r));
+  }
+  // One low in front and one behind, so the heap is as deep as it looks.
+  for (const z of [0.6, -0.6]) puffs.push(new Vector4(lean * 0.5 + (rand() - 0.5) * 0.6, 0.17, z, 0.26 + rand() * 0.08));
+  return puffs;
 }
 
-function layout(): Card[] {
+interface Cloud {
+  /** Bearing from the middle of the map, distance, height of the base and half the width, in metres. */
+  angle: number;
+  dist: number;
+  base: number;
+  size: number;
+  shape: number;
+  alpha: number;
+  seed: number;
+  /** Radians per second along the horizon. */
+  drift: number;
+}
+
+function layout(): Cloud[] {
   const rand = rng(71);
-  const cards: Card[] = [];
-  const ring = (count: number, elev: [number, number], size: [number, number], drift: number, alpha: number, puffs: number) => {
+  const clouds: Cloud[] = [];
+  const ring = (count: number, dist: [number, number], elev: [number, number], size: [number, number], alpha: number, drift: number) => {
     for (let i = 0; i < count; i++) {
-      const angle = ((i + (rand() - 0.5) * 0.7) / count) * Math.PI * 2;
-      const up = MathUtils.lerp(...elev, rand());
-      const big = MathUtils.lerp(...size, rand());
-      const speed = drift * (0.8 + rand() * 0.4);
-      // Puffs first, so they sit behind the main body.
-      for (let k = puffs; k >= 0; k--) {
-        const side = k % 2 ? 1 : -1;
-        const s = k ? big * (0.5 + rand() * 0.2) : big;
-        cards.push({
-          angle: angle + (k ? (side * big * (0.26 + rand() * 0.12)) / SKY : 0),
-          elev: up - (k ? (big * (0.02 + rand() * 0.05)) / SKY : 0),
-          size: s,
-          cell: Math.floor(rand() * 4),
-          drift: speed,
-          alpha,
-          seed: rand(),
-          slide: k ? 0.12 : 0.02,
-        });
-      }
+      const d = MathUtils.lerp(...dist, rand());
+      clouds.push({
+        angle: ((i + (rand() - 0.5) * 0.7) / count) * Math.PI * 2,
+        dist: d,
+        base: d * Math.tan(MathUtils.lerp(...elev, rand())),
+        size: MathUtils.lerp(...size, rand()),
+        shape: Math.floor(rand() * SHAPES),
+        alpha,
+        seed: rand(),
+        drift: drift * (0.7 + rand() * 0.6),
+      });
     }
   };
-  ring(16, [0.045, 0.1], [26, 58], 0.0035, 0.62, 0);
-  ring(9, [0.24, 0.46], [80, 120], 0.009, 0.94, 1); // overhead: portrait screens and the chart see these
-  ring(13, [0.095, 0.17], [44, 84], 0.012, 0.96, QUALITY.lite ? 1 : 2);
-  return cards;
+  ring(17, [315, 330], [0.02, 0.06], [18, 34], 0.55, 0.0012); // pale banks on the horizon
+  ring(13, [250, 300], [0.07, 0.135], [20, 36], 1, 0.0032);
+  ring(9, [250, 290], [0.22, 0.42], [34, 52], 1, 0.0028); // overhead: portrait screens see these
+  return clouds.sort((a, b) => b.dist - a.dist); // back to front
 }
 
 export function createClouds() {
-  const cards = layout();
+  const clouds = layout();
   const plane = new PlaneGeometry(1, 1);
   const geo = new InstancedBufferGeometry();
   geo.index = plane.index;
   geo.setAttribute('position', plane.attributes.position);
-  geo.setAttribute('uv', plane.attributes.uv);
-  geo.instanceCount = cards.length;
-  const attr = (name: string, pick: (c: Card) => number[]) =>
-    geo.setAttribute(name, new InstancedBufferAttribute(Float32Array.from(cards.flatMap(pick)), 4));
-  attr('aPlace', (c) => [c.angle, c.elev, c.size, c.drift]);
-  attr('aLook', (c) => [c.cell, c.alpha, c.seed, c.slide]);
+  geo.instanceCount = clouds.length;
+  const attr = (name: string, pick: (c: Cloud) => number[]) =>
+    geo.setAttribute(name, new InstancedBufferAttribute(Float32Array.from(clouds.flatMap(pick)), 4));
+  attr('aPlace', (c) => [c.angle, c.dist, c.base, c.size]);
+  attr('aLook', (c) => [c.shape, c.alpha, c.seed, c.drift]);
 
+  const rand = rng(1207);
   const uniforms = {
-    uAtlas: { value: null as Texture | null },
-    uNoise: { value: cloudNoise() },
+    uPuffs: { value: Array.from({ length: SHAPES }, () => heap(rand)).flat() },
+    uNoise: { value: cloudNoise(256) },
     uTime: { value: 0 },
-    /** Where the ship is: sailing shifts the near clouds a little against the far ones. */
-    uShift: { value: 0 },
+    uCam: { value: new Vector3() },
+    uSun: { value: SUN_DIR.clone() },
     uStorm: { value: new Color('#46505b') },
     uStormK: { value: 0 },
   };
@@ -154,94 +181,107 @@ export function createClouds() {
     vertexShader: /* glsl */ `
       attribute vec4 aPlace;
       attribute vec4 aLook;
-      uniform float uTime, uShift;
-      varying vec2 vUv;
-      varying vec2 vCell;
-      varying vec3 vDir;
-      varying float vAlpha;
-      varying float vSeed;
+      uniform vec4 uPuffs[${SHAPES * PUFFS}];
+      uniform float uTime;
+      uniform vec3 uCam, uSun;
+      varying vec2 vPos;
+      varying vec4 vDir;
+      varying vec4 vSun;
+      flat varying vec4 vPuff[${PUFFS}];
       void main() {
-        vUv = uv;
-        vCell = vec2(mod(aLook.x, 2.0), floor(aLook.x / 2.0));
-        vAlpha = aLook.y;
-        vSeed = aLook.z;
-        float phase = aLook.z * 6.2832;
-        // Drift along the horizon; the puffs also slide and swell around the body of their cloud.
-        vec2 slide = aLook.w * vec2(sin(uTime * 0.05 + phase), 0.35 * sin(uTime * 0.037 + phase * 2.0));
-        float a = aPlace.x + uTime * aPlace.w + uShift * aPlace.w + slide.x * aPlace.z / ${SKY.toFixed(1)};
-        float e = aPlace.y + slide.y * aPlace.z / ${SKY.toFixed(1)};
-        vec3 c = vec3(cos(a) * cos(e), sin(e), sin(a) * cos(e)) * ${SKY.toFixed(1)};
-        float size = aPlace.z * (1.0 + 0.06 * sin(uTime * 0.043 + phase * 3.0));
-        vDir = c;
+        float seed = aLook.z * 6.2832;
+        float a = aPlace.x + uTime * aLook.w;
+        // The sky travels with the camera, but only half way: sailing moves the clouds against each other.
+        vec3 c = vec3(cos(a) * aPlace.y - uCam.x * 0.5, aPlace.z, sin(a) * aPlace.y - uCam.z * 0.5);
+        // Which side of the heap faces us: it turns by itself and as we pass it.
+        float turn = atan(c.x, c.z) + seed + uTime * 0.012;
+        float cs = cos(turn), sn = sin(turn);
+        int first = int(aLook.x + 0.5) * ${PUFFS};
+        for (int i = 0; i < ${PUFFS}; i++) {
+          vec4 q = uPuffs[first + i];
+          float f = float(i) * 2.4 + seed * 3.0;
+          q.xyz += 0.05 * vec3(sin(uTime * 0.11 + f), 0.8 * sin(uTime * 0.14 + f * 1.7), sin(uTime * 0.09 + f * 2.3));
+          q.w *= 1.0 + 0.13 * sin(uTime * 0.16 + f * 1.3);
+          vPuff[i] = vec4(q.x * cs + q.z * sn, q.y, q.z * cs - q.x * sn, q.w);
+        }
+        vPos = position.xy * vec2(2.7, 1.75) + vec2(0.0, 0.58);
+        vDir = vec4(c, aLook.y);
+        vSun = vec4(mat3(viewMatrix) * uSun, aLook.z);
         vec4 mv = modelViewMatrix * vec4(c, 1.0);
-        mv.xy += position.xy * vec2(size, size * ${CLOUD_ASPECT.toFixed(4)});
+        mv.xy += vPos * aPlace.w;
         gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: /* glsl */ `
-      uniform sampler2D uAtlas, uNoise;
+      uniform sampler2D uNoise;
       uniform float uTime, uStormK;
       uniform vec3 uStorm;
-      varying vec2 vUv;
-      varying vec2 vCell;
-      varying vec3 vDir;
-      varying float vAlpha;
-      varying float vSeed;
+      varying vec2 vPos;
+      varying vec4 vDir;
+      varying vec4 vSun;
+      flat varying vec4 vPuff[${PUFFS}];
       ${AIR_GLSL}
       void main() {
-        vec2 p = vUv * vec2(1.0, ${CLOUD_ASPECT.toFixed(4)});
-        vec2 seed = vec2(vSeed, vSeed * 7.13);
-        // Slow, wide currents push the whole cloud around...
-        float ph = vSeed * 40.0;
-        vec2 flow = vec2(
-          sin(p.y * 9.0 + uTime * 0.05 + ph) + 0.5 * sin(p.x * 11.0 - p.y * 6.0 - uTime * 0.07 + ph * 1.7),
-          sin(p.x * 8.0 - uTime * 0.06 + ph * 1.3) + 0.5 * sin(p.x * 15.0 + p.y * 9.0 + uTime * 0.08 + ph)
-        );
-        vec2 q = clamp(vUv + flow * vec2(0.022, 0.034), 0.012, 0.988);
-        vec4 c = texture2D(uAtlas, (q + vCell) * 0.5);
-        // ...and small billows climb along its outline and fray it.
-        vec2 bp = p * 1.5 + seed * 3.0 + flow * 0.02 + vec2(uTime * 0.003, -uTime * 0.007);
-        vec2 billow = texture2D(uNoise, bp).rg;
-        float eat = billow.r * 0.62 + 0.08 * sin(uTime * 0.06 + vSeed * 40.0);
-        float alpha = smoothstep(eat * 0.7, eat * 0.7 + 0.52, c.a);
-        // Keep the card's own border invisible, whatever the currents do.
-        vec2 rim = min(vUv, 1.0 - vUv);
-        alpha *= smoothstep(0.0, 0.06, min(rim.x, rim.y));
-        if (alpha < 0.004) discard;
-        vec3 col = c.rgb;
+        vec2 seed = vec2(vSun.w, vSun.w * 7.13);
+        // Billows climb slowly through the cloud.
+        vec2 rise = vec2(uTime * 0.0015, -uTime * 0.007);
+        vec2 n1 = texture2D(uNoise, vPos * 0.22 + seed + rise).rg - 0.5;
+        vec2 hp = vPos * 0.42 + seed * 5.0 + rise + n1 * 0.08;
+        float head = texture2D(uNoise, hp).b;
+        vec2 p = vPos + n1 * 0.12;
+        p.y *= p.y < 0.0 ? 2.4 : 1.0; // flat underside
+        vec3 N = vec3(0.0);
+        float weight = 1e-4;
+        float body = 0.0;
+        for (int i = 0; i < ${PUFFS}; i++) {
+          vec4 c = vPuff[i];
+          vec2 d = (p - c.xy) / c.w;
+          float q = 1.0 - dot(d, d);
+          if (q <= 0.0) continue;
+          float bulge = sqrt(q);
+          float w = exp(8.0 * (c.z + c.w * bulge)) * q; // the nearest puff wins, with a soft seam
+          N += vec3(d, bulge) * w;
+          weight += w;
+          body += q;
+        }
+        // The heads round off the outline too, and fine noise frays it.
+        float edge = min(1.0, body * 5.0); // no noise where there is no cloud
+        float shape = body * 1.25 + (head - 0.5) * 0.55 * edge;
         #ifdef FINE
-          // Relief of the billows, lit from the upper left like the rendered cloud.
-          float lit = billow.r - texture2D(uNoise, bp + vec2(-0.02, 0.028)).r;
-          col *= 1.0 + clamp(lit * 0.5, -0.07, 0.07);
+          shape += (texture2D(uNoise, vPos * 0.9 + seed * 3.0 + rise * 2.0).r - 0.5) * 0.34 * edge;
         #endif
-        col *= 0.95 + 0.1 * billow.g;
+        float alpha = smoothstep(0.08, 0.62, shape);
+        if (alpha < 0.004) discard;
+        N /= weight;
+        vec2 slope = vec2(texture2D(uNoise, hp + vec2(0.012, 0.0)).b, texture2D(uNoise, hp + vec2(0.0, 0.012)).b) - head;
+        N.xy -= slope * 1.7;
+        N = normalize(N + vec3(0.0, 0.0, 0.15));
+        float sun = dot(N, normalize(vSun.xyz)) * 0.5 + 0.5;
+        float lit = smoothstep(0.28, 0.9, sun) * (0.8 + 0.2 * smoothstep(0.1, 0.6, head)); // creases stay darker
+        lit *= 0.62 + 0.38 * smoothstep(-0.1, 0.55, vPos.y + n1.g * 0.3); // the base lies in the cloud's own shade
+        // Colours in display space, like the fog.
+        // On the shaded side the open sky still shows the form: lighter on top and in front, darker in the creases.
+        float sky = clamp(0.5 * N.y + 0.45 * N.z + 0.4 * (head - 0.4) + 0.25 * vPos.y, 0.0, 1.0);
+        vec3 col = mix(mix(vec3(0.6, 0.69, 0.82), vec3(0.83, 0.89, 0.96), sky), vec3(0.92, 0.95, 0.98), smoothstep(0.0, 0.5, lit));
+        col = mix(col, vec3(1.0, 0.99, 0.96), smoothstep(0.4, 0.95, lit));
         col = mix(col, uStorm, uStormK * 0.8);
-        gl_FragColor = vec4(col, alpha * vAlpha);
-        #include <colorspace_fragment>
-        // Thin edges near the sun glow.
-        float s = max(dot(normalize(vDir), AIR_SUN), 0.0);
-        float thin = 1.0 - smoothstep(0.2, 1.0, alpha);
-        gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 0.95, 0.82), (pow(s, 6.0) * 0.35 + pow(s, 14.0) * thin * 0.5) * (1.0 - uStormK));
+        // Thin edges glow when the sun stands behind them.
+        float s = max(dot(normalize(vDir.xyz), AIR_SUN), 0.0);
+        float thin = 1.0 - smoothstep(0.1, 1.1, body);
+        col = mix(col, vec3(1.0, 0.95, 0.82), (pow(s, 6.0) * 0.4 + pow(s, 14.0) * thin * 0.5) * (1.0 - uStormK));
+        gl_FragColor = vec4(col, alpha * vDir.w);
       }`,
   });
   const mesh = new Mesh(geo, mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = -1;
-  mesh.visible = false;
-  loadClouds().then(
-    (atlas) => {
-      uniforms.uAtlas.value = atlas;
-      mesh.visible = true;
-    },
-    () => {}, // no clouds: a clear sky
-  );
   return {
     mesh,
     update(dt: number, cameraPos: Vector3) {
       uniforms.uTime.value += dt;
-      uniforms.uShift.value = -cameraPos.x * 0.12;
+      uniforms.uCam.value.copy(cameraPos);
     },
     setStorm(color: Color, k: number) {
-      uniforms.uStorm.value.copy(color);
+      uniforms.uStorm.value.copy(color).convertLinearToSRGB(); // the shader works in display space
       uniforms.uStormK.value = k;
     },
   };
