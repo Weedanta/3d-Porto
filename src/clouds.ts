@@ -20,7 +20,8 @@ import {
   Vector3,
   Vector4,
 } from 'three';
-import { AIR_GLSL, SUN_DIR } from './air';
+import { AIR_GLSL, AIR_UNIFORMS, SUN_DIR } from './air';
+import type { Sky } from './daytime';
 import { rng } from './layout';
 import { QUALITY } from './quality';
 import { loadImage } from './surfaces';
@@ -165,11 +166,14 @@ export function createClouds() {
 
   const rand = rng(1207);
   const uniforms = {
+    ...AIR_UNIFORMS,
+    uLit: { value: new Color() },
+    uShade: { value: new Color() },
     uPuffs: { value: Array.from({ length: SHAPES }, () => heap(rand)).flat() },
     uNoise: { value: cloudNoise(256) },
     uTime: { value: 0 },
     uCam: { value: new Vector3() },
-    uSun: { value: SUN_DIR.clone() },
+    uSun: { value: SUN_DIR },
     uStorm: { value: new Color('#46505b') },
     uStormK: { value: 0 },
   };
@@ -214,12 +218,15 @@ export function createClouds() {
     fragmentShader: /* glsl */ `
       uniform sampler2D uNoise;
       uniform float uTime, uStormK;
-      uniform vec3 uStorm;
+      uniform vec3 uStorm, uLit, uShade;
       varying vec2 vPos;
       varying vec4 vDir;
       varying vec4 vSun;
       flat varying vec4 vPuff[${PUFFS}];
       ${AIR_GLSL}
+      // Written out per puff: Direct3D cannot index inputs in a loop. The nearest puff wins, with a soft seam.
+      #define PUFF(P) c = P; d = (p - c.xy) / c.w; q = 1.0 - dot(d, d); \\
+        if (q > 0.0) { bulge = sqrt(q); w = exp(8.0 * (c.z + c.w * bulge)) * q; N += vec3(d, bulge) * w; weight += w; body += q; }
       void main() {
         vec2 seed = vec2(vSun.w, vSun.w * 7.13);
         // Billows climb slowly through the cloud.
@@ -232,17 +239,10 @@ export function createClouds() {
         vec3 N = vec3(0.0);
         float weight = 1e-4;
         float body = 0.0;
-        for (int i = 0; i < ${PUFFS}; i++) {
-          vec4 c = vPuff[i];
-          vec2 d = (p - c.xy) / c.w;
-          float q = 1.0 - dot(d, d);
-          if (q <= 0.0) continue;
-          float bulge = sqrt(q);
-          float w = exp(8.0 * (c.z + c.w * bulge)) * q; // the nearest puff wins, with a soft seam
-          N += vec3(d, bulge) * w;
-          weight += w;
-          body += q;
-        }
+        vec4 c;
+        vec2 d;
+        float q, bulge, w;
+        ${Array.from({ length: PUFFS }, (_, i) => `PUFF(vPuff[${i}])`).join('\n        ')}
         // The heads round off the outline too, and fine noise frays it.
         float edge = min(1.0, body * 5.0); // no noise where there is no cloud
         float shape = body * 1.25 + (head - 0.5) * 0.55 * edge;
@@ -263,11 +263,12 @@ export function createClouds() {
         float sky = clamp(0.5 * N.y + 0.45 * N.z + 0.4 * (head - 0.4) + 0.25 * vPos.y, 0.0, 1.0);
         vec3 col = mix(mix(vec3(0.6, 0.69, 0.82), vec3(0.83, 0.89, 0.96), sky), vec3(0.92, 0.95, 0.98), smoothstep(0.0, 0.5, lit));
         col = mix(col, vec3(1.0, 0.99, 0.96), smoothstep(0.4, 0.95, lit));
+        col *= mix(uShade, uLit, smoothstep(0.0, 0.75, lit)); // time of day
         col = mix(col, uStorm, uStormK * 0.8);
         // Thin edges glow when the sun stands behind them.
-        float s = max(dot(normalize(vDir.xyz), AIR_SUN), 0.0);
+        float s = max(dot(normalize(vDir.xyz), airSun), 0.0);
         float thin = 1.0 - smoothstep(0.1, 1.1, body);
-        col = mix(col, vec3(1.0, 0.95, 0.82), (pow(s, 6.0) * 0.4 + pow(s, 14.0) * thin * 0.5) * (1.0 - uStormK));
+        col = mix(col, mix(airGlow.rgb, vec3(1.0), 0.2), min(1.0, (pow(s, 6.0) * 0.4 + pow(s, 14.0) * thin * 0.5) * airGlow.w));
         gl_FragColor = vec4(col, alpha * vDir.w);
       }`,
   });
@@ -276,13 +277,14 @@ export function createClouds() {
   mesh.renderOrder = -1;
   return {
     mesh,
-    update(dt: number, cameraPos: Vector3) {
+    update(dt: number, cameraPos: Vector3, sky: Sky, storm: Color, stormK: number) {
       uniforms.uTime.value += dt;
       uniforms.uCam.value.copy(cameraPos);
-    },
-    setStorm(color: Color, k: number) {
-      uniforms.uStorm.value.copy(color).convertLinearToSRGB(); // the shader works in display space
-      uniforms.uStormK.value = k;
+      // The shader works in display space.
+      uniforms.uLit.value.copy(sky.cloudLit).convertLinearToSRGB();
+      uniforms.uShade.value.copy(sky.cloudShade).convertLinearToSRGB();
+      uniforms.uStorm.value.copy(storm).convertLinearToSRGB();
+      uniforms.uStormK.value = stormK;
     },
   };
 }

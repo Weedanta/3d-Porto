@@ -2,11 +2,12 @@
  * DOM overlays: content panel, map / fast travel and the "press E" prompt.
  * Real HTML so the content is selectable, readable by screen readers and its links work.
  */
-import { chartSvg, compassSvg, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
-import { anchorIcon, closeIcon, downIcon, extIcon, flagIcon } from './icons';
+import { chartSvg, compassSvg, isPlace, placeHint, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
+import { DISCOVERIES, type CaptainLog } from './discoveries';
+import { anchorIcon, closeIcon, downIcon, extIcon, flagIcon, logIcon } from './icons';
 import { skillInventory } from './skills';
 import { cleanName, fetchLeaderboard, leaderboardOnline, NAME_MAX, playerName, setPlayerName } from './leaderboard';
-import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type RaceId, type ZoneId } from './layout';
+import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type PlaceId, type RaceId, type ZoneId } from './layout';
 
 /** SVG path of every island outline, in a -WORLD_RADIUS..WORLD_RADIUS viewBox (the map matches the world). */
 const islandPaths = () =>
@@ -91,6 +92,9 @@ export interface UIOptions {
   onMapToggle(open: boolean): void;
   /** The captain's portrait in the HUD was clicked: show the About panel. */
   onOpenProfile(): void;
+  /** The captain's log button or L. */
+  onOpenLog(): void;
+  log: CaptainLog;
   /** Rocks, buoys and landmarks drawn on the big map. */
   map: MapFeatures;
 }
@@ -131,9 +135,11 @@ export class UI {
          </button>
          <nav id="topbar">
            <button id="btn-map" class="icon-btn" type="button" aria-haspopup="dialog" title="Map (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M9 4v14M15 6v14" stroke="#17394a" stroke-width="2"/><path d="M5 12l2-1 2 2" stroke="#d8432f" stroke-width="1.6" fill="none"/></svg><kbd>M</kbd></button>
+           <button id="btn-log" class="icon-btn" type="button" aria-haspopup="dialog" title="Captain's log (L)">${logIcon}<i class="ib-count" aria-hidden="true"></i><kbd>L</kbd></button>
            <a id="btn-classic" class="icon-btn" href="https://baguswedanta.com" rel="noopener" title="Classic site" aria-label="Classic site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10v18H5z" fill="#c98a4b" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#17394a"/><path d="M15 12h6m-3-3 3 3-3 3" stroke="#17394a" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
          </nav>
        </div>
+       <div id="found" role="status" hidden></div>
        <p id="prompt" aria-live="polite" hidden></p>
        <aside id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" hidden>
          <button class="close" type="button" aria-label="Close">${closeIcon}</button>
@@ -167,6 +173,10 @@ export class UI {
     hud.querySelector('#btn-map')!.addEventListener('click', () => this.toggleMap(!this.mapOpen));
     hud.querySelector('#minimap')!.addEventListener('click', () => this.toggleMap(true));
     this.mmBoat = hud.querySelector('.mm-boat')!;
+    this.found = hud.querySelector('#found')!;
+    this.found.addEventListener('click', () => this.nextNote());
+    hud.querySelector<HTMLElement>('#btn-log')!.addEventListener('click', () => this.enabled && this.opts.onOpenLog());
+    this.renderLog();
     this.renderExplored();
     this.wireChart();
     // Race office panel: "Sail to start" buttons.
@@ -183,6 +193,10 @@ export class UI {
         if (this.mapOpen) this.toggleMap(false);
         else if (this.openKey) this.opts.onClosePanel();
       } else if (e.code === 'KeyM' && !this.openKey) this.toggleMap(!this.mapOpen);
+      else if (e.code === 'KeyL') {
+        if (this.openKey === 'log') this.opts.onClosePanel();
+        else if (!this.openKey) this.opts.onOpenLog();
+      }
     });
   }
 
@@ -216,6 +230,70 @@ export class UI {
        </section>`,
     );
     void this.loadBoard(this.lbCourse);
+  }
+
+  // ------------------------------------------------------------------ captain's log
+
+  private found!: HTMLElement;
+  private notes: { html: string; cls: string; seconds: number }[] = [];
+  private noteTimer = 0;
+
+  /** The captain's log: what has been found, hints for the rest, and every letter read so far. */
+  openLog() {
+    const { log } = this.opts;
+    const letters = content.bottles.filter((b) => log.hasRead(b.id));
+    const row = (d: (typeof DISCOVERIES)[number]) => {
+      const got = log.has(d.id);
+      return `<li class="${got ? 'got' : ''}"><span class="lg-mark" aria-hidden="true">${got ? '★' : '?'}</span><span><b>${got ? esc(d.title) : 'Not found yet'}</b><small>${esc(got ? d.text : d.hint)}</small></span></li>`;
+    };
+    this.show(
+      'log',
+      `<h2 id="panel-title">Captain's log</h2>
+       <p class="lead">${log.count} of ${log.total} written down.${log.count < log.total ? ' The rest are out there somewhere.' : ' Nothing left to find. What a voyage.'}</p>
+       <i class="lg-bar"><i style="transform:scaleX(${log.count / log.total})"></i></i>
+       <ul class="lg-list">${DISCOVERIES.filter((d) => log.has(d.id)).map(row).join('')}${DISCOVERIES.filter((d) => !log.has(d.id)).map(row).join('')}</ul>
+       <h3>Letters · ${letters.length}/${content.bottles.length}</h3>
+       ${letters.length ? letters.map((b) => `<blockquote class="lg-letter">${esc(b.message)}</blockquote>`).join('') : '<p class="muted">Bottles drift between the islands and sparkle a little. Sail over one to read it.</p>'}`,
+    );
+  }
+
+  /** Banner for something new in the log. Banners wait for each other. */
+  announce(kicker: string, title: string, text: string) {
+    this.note(`<span class="fd-star" aria-hidden="true">★</span><span class="fd-text"><em>${esc(kicker)}</em><b>${esc(title)}</b><small>${esc(text)}</small></span>`, 'discovery', 5);
+  }
+
+  /** A letter from a bottle. Sailing goes on while it is up. */
+  letter(message: string, n: number) {
+    this.note(`<span class="fd-text"><em>Letter ${n} of ${content.bottles.length}</em><q>${esc(message)}</q></span>`, 'letter', 8);
+  }
+
+  private note(html: string, cls: string, seconds: number) {
+    this.renderLog();
+    this.notes.push({ html, cls, seconds });
+    if (this.found.hidden) this.nextNote();
+  }
+
+  private nextNote() {
+    clearTimeout(this.noteTimer);
+    const n = this.notes.shift();
+    this.found.hidden = !n;
+    if (!n) return;
+    this.found.className = n.cls;
+    this.found.innerHTML = n.html;
+    this.found.classList.remove('show');
+    void this.found.offsetWidth; // restart the entrance
+    this.found.classList.add('show');
+    this.noteTimer = window.setTimeout(() => this.nextNote(), n.seconds * 1000);
+  }
+
+  /** Count on the log button, and places on the maps. */
+  private renderLog() {
+    const { log } = this.opts;
+    const badge = document.querySelector<HTMLElement>('#btn-log .ib-count')!;
+    badge.textContent = String(log.count);
+    badge.hidden = !log.count;
+    document.querySelector('#btn-log')!.setAttribute('aria-label', `Captain's log, ${log.count} of ${log.total} found`);
+    this.map.querySelectorAll<SVGElement>('.place').forEach((p) => p.classList.toggle('known', log.has(p.dataset.poi as PlaceId)));
   }
 
   private lbCourse: RaceId = 'lap';
@@ -375,7 +453,7 @@ export class UI {
       if (zone && !t.closest('.buoy')) return pick(zone);
       const buoy = t.closest<SVGElement>('.buoy');
       if (buoy) return pick(buoy.dataset.zone as ZoneId);
-      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | undefined;
+      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | PlaceId | undefined;
       this.picked = null;
       this.showHint(poi ? { poi } : null);
     });
@@ -383,7 +461,7 @@ export class UI {
       const t = e.target as Element;
       const buoy = t.closest<SVGElement>('.buoy');
       const zone = (buoy ?? t.closest<HTMLElement | SVGElement>('[data-zone]'))?.dataset.zone as ZoneId | undefined;
-      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | undefined;
+      const poi = t.closest<SVGElement>('.poi')?.dataset.poi as PoiId | PlaceId | undefined;
       if (zone) this.showHint({ zone, buoy: buoy?.dataset.key });
       else if (poi) this.showHint({ poi });
       else if (!this.picked) this.showHint(null);
@@ -403,7 +481,7 @@ export class UI {
     this.map.querySelector('.map-found')!.innerHTML = `${chestIcon}<b>${this.explored.size}</b>/${this.total}`;
   }
 
-  private showHint(h: { zone: ZoneId; buoy?: string } | { poi: PoiId } | null) {
+  private showHint(h: { zone: ZoneId; buoy?: string } | { poi: PoiId | PlaceId } | null) {
     const key = !h ? '' : 'poi' in h ? `poi:${h.poi}` : `${h.zone}:${h.buoy ?? ''}:${this.picked === h.zone}`;
     if (key === this.hintKey) return;
     this.hintKey = key;
@@ -415,14 +493,15 @@ export class UI {
       const left = this.total - this.explored.size;
       box.className = 'map-hint';
       box.innerHTML = `<span class="mh-icon">${compassMini}</span><span class="mh-text"><b>Where to, captain?</b><small>${
-        left ? `${left} treasures still out there. Hover an island for a hint, click to sail there.` : 'Every treasure found. Nice sailing!'
+        left ? `${left} treasures still out there. Pick an island to sail there.` : 'Every treasure found. Nice sailing!'
       }</small></span>`;
       return;
     }
     if ('poi' in h) {
-      const p = POI_HINTS[h.poi];
+      const known = isPlace(h.poi) && this.opts.log.has(h.poi);
+      const p = isPlace(h.poi) ? placeHint(h.poi, known) : POI_HINTS[h.poi];
       box.className = `map-hint poi-${h.poi}`;
-      box.innerHTML = `<span class="mh-icon">${poiIcon[h.poi]}</span><span class="mh-text"><b>${p.title}</b><small>${p.text}</small></span>`;
+      box.innerHTML = `<span class="mh-icon">${isPlace(h.poi) ? (known ? logIcon : '<b class="mh-q">?</b>') : poiIcon[h.poi]}</span><span class="mh-text"><b>${p.title}</b><small>${p.text}</small></span>`;
       return;
     }
     const z = ZONES.find((q) => q.id === h.zone)!;

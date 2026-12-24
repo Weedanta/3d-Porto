@@ -6,7 +6,7 @@
 import { DoubleSide, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace, TextureLoader, type Texture } from 'three';
 
 /** Grass, sand, rock and limestone are near-white multipliers for vertex colours; the others carry their full colour. */
-export type SurfaceName = 'grass' | 'sand' | 'rock' | 'brick' | 'stone' | 'planks' | 'thatch' | 'rooftile' | 'bark' | 'limestone' | 'paint' | 'carving';
+export type SurfaceName = 'grass' | 'sand' | 'rock' | 'brick' | 'stone' | 'planks' | 'thatch' | 'rooftile' | 'bark' | 'limestone' | 'paint' | 'carving' | 'paintwood' | 'bamboo' | 'whaleskin' | 'sailcloth' | 'iron';
 
 export interface Surface {
   map: Texture;
@@ -55,6 +55,7 @@ export interface SurfaceOptions {
 
 /** Gives a material its baked surface as soon as it has loaded, and returns the same material. */
 export function dress(mat: MeshLambertMaterial, name: SurfaceName, { relief = 0.8, tint = '#ffffff', density }: SurfaceOptions = {}) {
+  mat.userData.baked = name; // its look changes later: never treat it as equal to another material (merge.ts)
   if (density) mat.userData.density = density;
   loadSurface(name).then(
     ({ map, normal }) => {
@@ -78,18 +79,21 @@ export const letLightThrough = (fragmentShader: string, amount: number) =>
   );
 
 /** Painted steel: chips and rust runs keep their own colour whatever colour the paint is. */
-export function paintedSteel(options: SurfaceOptions = {}, vertexColors = false) {
-  const mat = dress(new MeshLambertMaterial({ vertexColors }), 'paint', { density: 0.45, relief: 0.8, ...options });
+export const paintedSteel = (options: SurfaceOptions = {}, vertexColors = false) =>
+  painted(dress(new MeshLambertMaterial({ vertexColors }), 'paint', { density: 0.45, relief: 0.8, ...options }), 0.1, 0.4);
+
+/** Tints only the paint: what is as brown as `from`..`to` (red minus blue) is bare rust or wood and stays as baked. */
+export function painted(mat: MeshLambertMaterial, from: number, to: number) {
   mat.onBeforeCompile = (s) => {
     s.fragmentShader = s.fragmentShader.replace(
       '#include <color_fragment>',
       `vec3 bare = diffuseColor.rgb;
-      float rust = smoothstep(0.1, 0.4, bare.r - bare.b);
+      float rust = smoothstep(${from.toFixed(2)}, ${to.toFixed(2)}, bare.r - bare.b);
       #include <color_fragment>
       diffuseColor.rgb = mix(diffuseColor.rgb, bare, rust * 0.85);`,
     );
   };
-  mat.customProgramCacheKey = () => 'paintedSteel';
+  mat.customProgramCacheKey = () => `painted${from}`;
   return mat;
 }
 
@@ -107,7 +111,7 @@ export function cloth(mat: MeshLambertMaterial, time: { value: number }) {
           clothPhase += instanceMatrix[3].x + instanceMatrix[3].z;
         #endif
         float clothSwing = 0.12 * smoothstep(0.0, 0.9, position.x);
-        objectNormal = normalize(vec3(-clothSwing * 5.2 * cos(clothPhase), 0.0, 1.0));`,
+        objectNormal = normalize(objectNormal + vec3(-clothSwing * 5.2 * cos(clothPhase), 0.0, 0.0));`,
       )
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n transformed.z += clothSwing * sin(clothPhase);');
     s.fragmentShader = letLightThrough(s.fragmentShader, 0.34);

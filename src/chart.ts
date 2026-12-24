@@ -2,7 +2,8 @@
  * The big map ("sea chart"): an SVG drawn from the same data as the 3D world, so every
  * island outline, rock, buoy and race gate sits where it really is.
  */
-import { ISLAND_SHAPES, RACE_IDS, RACES, rng, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type Zone, type ZoneId } from './layout';
+import { DISCOVERIES } from './discoveries';
+import { ISLAND_SHAPES, PLACE_IDS, PLACES, RACE_IDS, RACES, rng, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type PlaceId, type Zone, type ZoneId } from './layout';
 
 export interface MapFeatures {
   rocks: readonly { x: number; z: number; r: number }[];
@@ -32,6 +33,14 @@ export const POI_HINTS = {
 } as const;
 
 export type PoiId = keyof typeof POI_HINTS;
+
+export const isPlace = (id: string): id is PlaceId => (PLACE_IDS as string[]).includes(id);
+
+/** What the hint box says about a hidden place, before and after it is found. */
+export function placeHint(id: PlaceId, found: boolean) {
+  const d = DISCOVERIES.find((x) => x.id === id)!;
+  return found ? { title: d.title, text: d.text } : { title: 'Uncharted', text: d.hint };
+}
 
 const f = (n: number) => n.toFixed(1);
 
@@ -161,6 +170,11 @@ export function chartSvg(m: MapFeatures) {
     })
     .join('');
 
+  // Hidden places: a question mark until the ship has been there.
+  const places = PLACE_IDS.map(
+    (id) => `<g class="poi place" data-poi="${id}" transform="translate(${f(PLACES[id].x)},${f(PLACES[id].z)})"><circle class="spot" r="6.5"/><text class="q" y="3.4">?</text><path class="x" d="M-2.6-2.6L2.6 2.6M2.6-2.6L-2.6 2.6"/></g>`,
+  ).join('');
+
   return `<svg class="map-chart" viewBox="${-R} ${-R} ${R * 2} ${R * 2}" aria-hidden="true">
     <defs>
       <radialGradient id="mc-sea"><stop offset="0" stop-color="#58cbc8"/><stop offset=".6" stop-color="#2a8fa6"/><stop offset="1" stop-color="#175c77"/></radialGradient>
@@ -178,6 +192,7 @@ export function chartSvg(m: MapFeatures) {
       ${isles}
       <g class="poi" data-poi="monument" transform="translate(${f(M.x)},${f(M.z)})"><circle class="hit" r="7"/><rect class="stone" x="-7" y="-2.2" width="14" height="4.4" rx="1"/><path class="letters" d="M-5 0h10"/></g>
       <g class="poi" data-poi="office" transform="translate(${f(O.x)},${f(O.z)})"><circle class="hit" r="6"/><rect class="raft" x="-3.5" y="-2.5" width="7" height="5" rx="1"/><path class="pole" d="M0 0V-7"/><path class="cf" d="M0-7h5v3H0z"/></g>
+      ${places}
       ${buoys}
     </g>
   </svg>`;

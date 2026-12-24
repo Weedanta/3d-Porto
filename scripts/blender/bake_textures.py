@@ -356,6 +356,114 @@ def carving(x, y):
     return h, mix(c, rgb("#66743f"), moss * 0.7)
 
 
+def paintwood(x, y):
+    """Painted boards (along u) after years at sea: brush marks, paint lost along the seams and the grain. White paint, tinted by the game."""
+    rows = 4
+    sp = [[0.22], [0.71], [0.05], [0.52]]
+    e, r, ux, uy = courses(x, y, rows, lambda i: sp[i], 0.0022, 18)
+    row = np.floor((y % 1) * rows)
+    body = pillow(e + 0.003 * (fbm(x, y, 12, 24, seed=3) - 0.5), 0.011)
+    flow = fbm(x, y, 3, 16, seed=61, octaves=4) * 5 + uy * 1.5 + row * 0.41
+    g = 0.5 + 0.5 * np.sin(flow * 2 * np.pi * 1.5)
+    fine = vnoise(x, y, 16, 240, 72)
+    brush = vnoise(x, y, 9, 150, 7)
+    # Paint lets go first along the seams, then in long flakes.
+    wear = 0.62 * fbm(x, y, 5, 20, seed=21, octaves=5) + 0.38 * fbm(x, y, 8, seed=29, octaves=5) + 0.17 * smooth(0.02, 0.0, e) + 0.03 * g
+    chip = smooth(0.625, 0.645, wear)
+    rim = smooth(0.59, 0.625, wear) * (1 - chip)
+    h = 0.015 * body + 0.0022 * g * (0.4 + chip) + 0.0016 * fine + 0.0012 * brush + 0.0034 * (1 - chip) + 0.0012 * rim
+    paint_c = mix(rgb("#d6d4cd"), rgb("#ffffff"), 0.45 * fbm(x, y, 4, seed=5, octaves=6) + 0.3 * brush + 0.25 * r)
+    paint_c = paint_c * (1 - 0.16 * smooth(0.5, 0.75, fbm(x, y, 3, 9, seed=88, octaves=5)))[..., None]
+    wood = mix(rgb("#7a4c2a"), rgb("#bd8a56"), 0.6 * g + 0.4 * fine)
+    c = mix(paint_c, wood, chip)
+    return h, np.where((e <= 0)[..., None], rgb("#4a3828"), c)
+
+
+def bamboo(x, y):
+    """Bamboo culm: v runs along it, two joints per tile, with fibres, a waxy ring under each joint and dark mildew."""
+    f = (y * 2) % 1
+    seg = np.floor(y * 2).astype(int) % 2
+    d = np.minimum(f, 1 - f)
+    ridge = np.exp(-((d - 0.018) ** 2) / 0.00012)
+    groove = np.exp(-(d**2) / 0.00005)
+    fibre = vnoise(x, y, 80, 3, 31)
+    n = fbm(x, y, 5, seed=8, octaves=5)
+    h = 0.012 * ridge - 0.008 * groove + 0.0022 * fibre + 0.003 * n
+    tone = np.array([0.35, 0.75])[seg]
+    c = mix(rgb("#b98f48"), rgb("#ecd596"), 0.35 * tone + 0.4 * n + 0.25 * fibre)
+    c = mix(c, rgb("#9aa257"), 0.35 * smooth(0.52, 0.7, fbm(x, y, 3, 2, seed=44)))
+    c = mix(c, rgb("#f1e8cc"), 0.5 * smooth(0.13, 0.04, 1 - f) * smooth(0.0, 0.03, 1 - f))
+    c = mix(c, rgb("#5a3d1c"), np.clip(0.85 * groove + 0.3 * ridge, 0, 1))
+    mildew = smooth(0.58, 0.7, fbm(x, y, 14, 5, seed=52, octaves=5))
+    return h, mix(c, rgb("#4e3f27"), 0.5 * mildew)
+
+
+def whaleskin(x, y):
+    """Old whale skin (u around, v along): clouds, fine creases, long scars, rake marks and colonies of barnacles."""
+    n = fbm(x, y, 4, seed=5, octaves=7)
+    crease = fbm(x, y, 40, 8, seed=9, octaves=4)
+    h = 0.006 * n + 0.007 * crease
+    c = mix(rgb("#aeb4b8"), rgb("#ffffff"), smooth(0.3, 0.7, n)) * (0.82 + 0.34 * crease * fbm(x, y, 9, seed=33, octaves=5) * 2)[..., None]
+    rng = np.random.default_rng(40)
+    scars = np.zeros(x.shape)
+    for i in range(34):
+        cx, cy, ln, a = rng.random(), rng.random(), rng.uniform(0.05, 0.26), rng.uniform(0, np.pi)
+        w, bow = rng.uniform(0.0012, 0.003), rng.uniform(-0.8, 0.8)
+        dx, dy = (x - cx + 0.5) % 1 - 0.5, (y - cy + 0.5) % 1 - 0.5
+        s, t = dx * np.cos(a) + dy * np.sin(a), -dx * np.sin(a) + dy * np.cos(a)
+        t = t - bow * s * s
+        for k in range(3 if i % 5 == 0 else 1):
+            scars = np.maximum(scars, np.exp(-(((t - k * 0.012) / w) ** 2)) * smooth(ln / 2, ln / 2 - 0.03, np.abs(s)) * rng.uniform(0.4, 1))
+    h = h - 0.002 * scars
+    c = mix(c, rgb("#ffffff"), 0.8 * scars) * (1 + 0.45 * scars)[..., None]
+    # Pale rings where barnacles sat, and patches where they still do.
+    f1, _, idn = worley(x, y, 11, 14)
+    ring = np.exp(-(((f1 - 0.2 - 0.12 * idn) / 0.05) ** 2)) * (idn > 0.72)
+    c = c * (1 + 0.1 * ring * n)[..., None]
+    b1, _, bid = worley(x, y, 44, 15)
+    colony = smooth(0.62, 0.68, fbm(x, y, 5, seed=63, octaves=4))
+    on = colony * (bid > 0.25)
+    cone = np.clip(1 - b1 / 0.46, 0, 1)
+    hole = smooth(0.16, 0.08, b1)
+    h = h + on * (0.02 * np.sqrt(cone) - 0.012 * hole)
+    shell = mix(rgb("#b9b29f"), rgb("#fffdf0"), cone) * (1 - 0.65 * hole)[..., None]
+    return h, mix(c, shell, on * smooth(0.0, 0.12, cone))
+
+
+def sailcloth(x, y):
+    """Coarse woven sail: thread by thread, two sewn seams, creases and salt stains. Near white, tinted by the game."""
+    T = 72
+    u, v = x * T, y * T
+    over = (np.floor(u) + np.floor(v)) % 2
+    pu, pv = np.abs(np.sin(np.pi * u)), np.abs(np.sin(np.pi * v))
+    weave = np.where(over > 0, pu * (0.6 + 0.4 * pv), pv * (0.6 + 0.4 * pu))
+    slub = vnoise(x, y, T, 7, 3) * 0.5 + vnoise(x, y, 7, T, 4) * 0.5
+    n = fbm(x, y, 3, seed=5, octaves=5)
+    fold = np.abs(fbm(x, y, 5, 3, seed=17, octaves=4) - 0.5)
+    d = np.abs((x * 2) % 1 - 0.5) / 2
+    seam = smooth(0.02, 0.016, d)
+    stitch = seam * (np.abs(d - 0.011) < 0.0026) * (np.sin(y * 2 * np.pi * 36) > -0.2)
+    h = 0.0034 * weave + 0.03 * n + 0.012 * smooth(0, 0.09, fold) + 0.004 * seam - 0.003 * stitch
+    c = mix(rgb("#cfc6b2"), rgb("#ffffff"), 0.55 * smooth(0.25, 0.75, n) + 0.45 * slub)
+    c = c * (0.74 + 0.26 * weave)[..., None] * (0.86 + 0.14 * smooth(0, 0.07, fold))[..., None] * (1 - 0.12 * seam - 0.35 * stitch)[..., None]
+    stain = fbm(x, y, 4, seed=71, octaves=5)
+    edge = np.exp(-(((stain - 0.57) / 0.012) ** 2))
+    return h, mix(c, rgb("#a98d5e"), 0.22 * smooth(0.55, 0.62, stain) + 0.25 * edge)
+
+
+def iron(x, y):
+    """Forged iron: hammer marks, pits and rust that starts in the hollows."""
+    f1, _, idn = worley(x, y, 9, 4)
+    n = fbm(x, y, 6, seed=3, octaves=6)
+    grit = vnoise(x, y, 150, 150, 6)
+    pit = smooth(0.66, 0.74, fbm(x, y, 34, seed=12, octaves=3))
+    h = 0.02 * f1 * f1 + 0.008 * n + 0.0014 * grit - 0.006 * pit
+    c = mix(rgb("#3c3f45"), rgb("#7b7f86"), 0.55 * smooth(0.2, 0.8, f1) + 0.3 * idn + 0.15 * grit)
+    rust = smooth(0.5, 0.62, n + 0.12 * pit)
+    c = mix(c, mix(rgb("#4a2c1e"), rgb("#85502f"), fbm(x, y, 30, seed=8)), 0.6 * rust)
+    return h, c * (1 - 0.45 * pit)[..., None]
+
+
 # ------------------------------------------------------------------ surfaces made from scattered strands
 
 
@@ -449,10 +557,15 @@ SURFACES = {
     "limestone": (limestone, 0.04, 0.6, 0.94),
     "paint": (paint, 0.03, 0.5, None),
     "carving": (carving, 0.05, 0.85, None),
+    "paintwood": (paintwood, 0.03, 0.7, None),
+    "bamboo": (bamboo, 0.04, 0.6, None),
+    "whaleskin": (whaleskin, 0.04, 0.8, 0.84),
+    "sailcloth": (sailcloth, 0.03, 0.4, 0.88),
+    "iron": (iron, 0.04, 0.7, None),
 }
 
 # Soft or very busy surfaces: a half-size normal map looks the same and downloads four times faster.
-SMALL_NORMALS = {"grass", "sand", "thatch", "rooftile", "limestone"}
+SMALL_NORMALS = {"grass", "sand", "thatch", "rooftile", "limestone", "paintwood", "bamboo", "whaleskin", "sailcloth", "iron"}
 
 
 def make_mesh(name, verts, quads, colors):

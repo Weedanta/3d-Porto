@@ -3,7 +3,8 @@
  * - a generative lo-fi loop at 72 BPM: Rhodes-like chords (Fmaj7 · Em7 · Dm9 · Cmaj9), soft bass,
  *   swung drums, a sparse pentatonic melody, vinyl crackle and a touch of reverb;
  * - ocean ambience (low surf that swells and washes) and a water rush that follows the boat's speed;
- * - small effects: bump, chime when a panel opens, splash on hop.
+ * - small effects: bump, chime when a panel opens, splash on hop, cannons, the whale's breath, a camera shutter;
+ * - gamelan-like bronze keys for discoveries, and now and then near the sea temple.
  * Browsers only allow audio after a user gesture, so it starts on "set sail". Mute is remembered.
  */
 const STORE = 'sound';
@@ -19,6 +20,8 @@ const CHORDS = [
   { notes: [48, 52, 55, 59, 62], bass: 36 }, // Cmaj9
 ];
 const SCALE = [72, 74, 76, 79, 81, 84, 86]; // C major pentatonic, over the chords
+/** Pelog, near enough: E F G B C, which also sits well on the chords. */
+const PELOG = [64, 65, 67, 71, 72, 76, 77, 79, 83];
 const WALK = [-2, -1, -1, 0, 1, 1, 2];
 
 export class Soundtrack {
@@ -255,7 +258,7 @@ export class Soundtrack {
     });
   }
 
-  splash() {
+  splash(volume = 1) {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
@@ -264,7 +267,101 @@ export class Soundtrack {
     bp.Q.value = 0.9;
     bp.frequency.setValueAtTime(1600, t);
     bp.frequency.exponentialRampToValueAtTime(380, t + 0.45);
-    this.noiseHit(t, 0.8).connect(bp).connect(this.envelope(t, 0.3, 0.01, 0.16)).connect(this.fx);
+    this.noiseHit(t, 0.8).connect(bp).connect(this.envelope(t, 0.3 * volume, 0.01, 0.16)).connect(this.fx);
+  }
+
+  /** Cannon: a sharp crack over a deep boom that rolls away in the reverb. */
+  cannon(balls: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (let i = 0; i < balls; i++) {
+      const t = ctx.currentTime + i * 0.055 + Math.random() * 0.02;
+      const o = ctx.createOscillator();
+      o.frequency.setValueAtTime(130, t);
+      o.frequency.exponentialRampToValueAtTime(34, t + 0.3);
+      const g = this.envelope(t, 0.42, 0.003, 0.16);
+      o.connect(g);
+      g.connect(this.fx);
+      g.connect(this.verb);
+      o.start(t);
+      o.stop(t + 1.2);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(3200, t);
+      lp.frequency.exponentialRampToValueAtTime(240, t + 0.35);
+      const n = this.envelope(t, 0.4, 0.002, 0.1);
+      this.noiseHit(t, 0.8).connect(lp).connect(n);
+      n.connect(this.fx);
+      n.connect(this.verb);
+    }
+  }
+
+  /** Splintering wood. */
+  crack() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (let i = 0; i < 5; i++) {
+      const t = ctx.currentTime + i * 0.03 + Math.random() * 0.025;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 700 + Math.random() * 1500;
+      bp.Q.value = 3;
+      this.noiseHit(t, 0.2).connect(bp).connect(this.envelope(t, 0.5, 0.001, 0.03)).connect(this.fx);
+    }
+  }
+
+  /** The whale breathes out; `volume` falls off with distance. */
+  breath(volume: number) {
+    const ctx = this.ctx;
+    if (!ctx || volume < 0.03) return;
+    const t = ctx.currentTime;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(900, t);
+    bp.frequency.linearRampToValueAtTime(420, t + 1.4);
+    const g = this.envelope(t, 0.34 * volume, 0.12, 0.38);
+    this.noiseLoop(t, 2.6).connect(bp).connect(g);
+    g.connect(this.fx);
+    g.connect(this.verb);
+  }
+
+  shutter() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (const d of [0, 0.085]) {
+      const t = ctx.currentTime + d;
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = d ? 2200 : 3400;
+      this.noiseHit(t, 0.06).connect(hp).connect(this.envelope(t, 0.28, 0.001, 0.012)).connect(this.fx);
+    }
+  }
+
+  /** One bronze key: a pair tuned slightly apart, so it shimmers like a Balinese gangsa. */
+  gangsa(note: number, delay = 0, volume = 1) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const f = midi(PELOG[((note % PELOG.length) + PELOG.length) % PELOG.length]);
+    const g = this.envelope(t, 0.075 * volume, 0.003, 0.5);
+    for (const [mult, amp] of [[1, 1], [2.71, 0.34], [5.2, 0.1]])
+      for (const beat of [0, 6]) {
+        const o = ctx.createOscillator();
+        o.frequency.value = f * mult + beat;
+        const a = ctx.createGain();
+        a.gain.value = amp * 0.6;
+        o.connect(a).connect(g);
+        o.start(t);
+        o.stop(t + 3.2);
+      }
+    g.connect(this.fx);
+    g.connect(this.verb);
+  }
+
+  /** A short run up the scale: something new for the captain's log. */
+  discover() {
+    [0, 2, 1, 3, 2, 4, 5, 7].forEach((n, i) => this.gangsa(n, i * 0.095, i === 7 ? 1.3 : 0.9));
   }
 
   // ------------------------------------------------------------ building blocks

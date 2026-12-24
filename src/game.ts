@@ -20,7 +20,7 @@ import {
   MathUtils,
   MeshLambertMaterial,
   Object3D,
-  PCFSoftShadowMap,
+  PCFShadowMap,
   PerspectiveCamera,
   Scene,
   Sprite,
@@ -33,7 +33,9 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Soundtrack } from './audio';
-import { drawFlag, flagIcon, stormIcon, tentacleIcon, trophyIcon, watchIcon, waveIcon } from './icons';
+import { createCannons, type Aim } from './cannons';
+import { BARRELS_NEEDED, CaptainLog, type Discovery, type DiscoveryId } from './discoveries';
+import { cannonIcon, drawFlag, flagIcon, photoIcon, skyIcons, stormIcon, tentacleIcon, trophyIcon, viewIcons, watchIcon, waveIcon } from './icons';
 import { createArrow, createDolphins, createKraken, createRaceCourse, createStormWall, STORM_START } from './fun';
 import { Input } from './input';
 import {
@@ -42,6 +44,9 @@ import {
   content,
   createRace,
   KRAKEN,
+  PLACE_CLEARANCE,
+  PLACES,
+  placeAt,
   RACE_BOARD,
   TRIGGER_RADIUS,
   RACE_IDS,
@@ -60,7 +65,7 @@ import {
   type Marker,
   type ZoneId,
 } from './layout';
-import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider } from './sim';
+import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider, wrapAngle } from './sim';
 import { QUALITY, ResolutionGovernor } from './quality';
 import { paintedSteel } from './surfaces';
 import { UI } from './ui';
@@ -69,13 +74,20 @@ import { fetchLeaderboard, leaderboardOnline, shortName, submitTime } from './le
 import { createRaceOffice } from './raceOffice';
 import type { RaceId } from './layout';
 import { FOG, SUN_DIR } from './air';
+import { bindLook, CameraRig, isView, nextView, type View } from './camera';
+import { Daytime, nextPhase, PHASES, type Phase } from './daytime';
+import { createFireflies, createLamps } from './lamps';
+import { seaNoiseTexture } from './noise';
+import { createParticles } from './particles';
+import { PhotoMode } from './photo';
+import { createPlaces, JUKUNG_COLLIDERS, PURA_COLLIDER, WRECK_COLLIDERS } from './places';
+import { createReflection, reflective } from './reflection';
 import { buildShoreField, createWater, damping, waveSample, type WaveSample } from './water';
 import { buildWorld, createBlobShadow, createMonument, createShip, createSky, texturize, createWake, wind } from './world';
 
 const NO_CONTROLS = { throttle: 0, steer: 0, boost: false };
 
-
-function scatterRocks(count: number, avoid: readonly { x: number; z: number }[]): CircleCollider[] {
+function scatterRocks(count: number, avoid: readonly { x: number; z: number; r?: number }[]): CircleCollider[] {
   const rand = rng(17);
   const rocks: CircleCollider[] = [];
   let guard = 0;
@@ -90,14 +102,28 @@ function scatterRocks(count: number, avoid: readonly { x: number; z: number }[])
       Math.hypot(x - KRAKEN.x, z - KRAKEN.z) > 24 &&
       Math.hypot(x - RACE_BOARD.x, z - RACE_BOARD.z) > 14 &&
       ZONES.every((i) => Math.hypot(x - i.x, z - i.z) > i.r + r + 9) &&
-      avoid.every((m) => Math.hypot(x - m.x, z - m.z) > r + 9) &&
+      avoid.every((m) => Math.hypot(x - m.x, z - m.z) > r + Math.max(9, m.r ?? 0)) &&
       rocks.every((o) => Math.hypot(x - o.x, z - o.z) > o.r + r + 6);
     if (clear) rocks.push({ x, z, r });
   }
   return rocks;
 }
 
-/** One buoy per marker: striped body + coloured cap, two instanced meshes that bob on the waves. */
+/** Open water for the barrels: the first one floats next to the start, so the cannons have something to do at once. */
+function barrelSpots(count: number, avoid: readonly { x: number; z: number; r?: number }[]): Aim[] {
+  const rand = rng(4242);
+  const spots: Aim[] = [{ x: SPAWN.x + 17, z: SPAWN.z - 5 }];
+  let guard = 0;
+  while (spots.length < count && guard++ < 3000) {
+    const a = rand() * Math.PI * 2;
+    const d = 30 + rand() * 92;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    if (ZONES.every((i) => Math.hypot(x - i.x, z - i.z) > i.r + 7) && avoid.every((m) => Math.hypot(x - m.x, z - m.z) > (m.r ?? 0) + 6) && spots.every((s) => Math.hypot(x - s.x, z - s.z) > 26)) spots.push({ x, z });
+  }
+  return spots;
+}
+
 /**
  * Content markers as real navigation light buoys: a round float (antifouling below the waterline, a white
  * reflective band), a steel lattice tower and a lantern on top. Float, tower and lens take the marker's colour
@@ -185,6 +211,8 @@ function createBuoys(markers: readonly Marker[]) {
   const o = new Object3D();
   return {
     group,
+    /** Where each lantern is; follows the waves. */
+    lights: markers.map((m) => new Vector3(m.x, 2.7, m.z)),
     update(sample: (x: number, z: number) => WaveSample, t: number) {
       markers.forEach((m, i) => {
         const s = m.featured ? 1.25 : 1;
@@ -193,6 +221,7 @@ function createBuoys(markers: readonly Marker[]) {
         o.rotation.set(-w.sz * 0.8 + Math.sin(t * 1.3 + i) * 0.05, i * 0.7, w.sx * 0.8 + Math.cos(t * 1.1 + i) * 0.04, 'XZY');
         o.scale.setScalar(s);
         o.updateMatrix();
+        this.lights[i].set(0, 2.51, 0).applyMatrix4(o.matrix);
         for (const mesh of meshes) mesh.setMatrixAt(i, o.matrix);
       });
       for (const mesh of meshes) mesh.instanceMatrix.needsUpdate = true;
@@ -208,7 +237,13 @@ function createLabel(text: string, scale = 1, flag = false) {
   s.renderOrder = 30;
   const aspect = map.image.width / map.image.height;
   s.scale.set(4 * aspect * scale, 4 * scale, 1);
+  s.userData.size = s.scale.clone();
   return s;
+}
+
+/** Labels shrink when the camera comes close, so a name never fills the screen. `full` is where it has its real size. */
+function fitLabel(label: Sprite, eye: Vector3, full: number) {
+  if (label.visible) label.scale.copy(label.userData.size as Vector3).multiplyScalar(MathUtils.clamp(eye.distanceTo(label.position) / full, 0.2, 1));
 }
 
 const LABEL_FONT = '700 64px system-ui, sans-serif';
@@ -238,6 +273,15 @@ function labelTexture(text: string, flag = false) {
   return tex;
 }
 
+/** localStorage, or null where the browser blocks it. */
+function storage() {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------- game
 
 export interface Game {
@@ -246,27 +290,30 @@ export interface Game {
   input: Input;
 }
 
-/** Light strengths in fair weather: a warm sun against cool fill from the sky, so shadows read blue. */
-const SUN = 2.9;
-const HEMI = 1.3;
-
 export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, onProgress: (p: number) => void): Promise<Game> {
   let dpr = Math.min(devicePixelRatio || 1, QUALITY.maxDpr);
   const renderer = new WebGLRenderer({ canvas, antialias: dpr < 2, powerPreference: 'high-performance' });
   renderer.setPixelRatio(dpr);
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = PCFSoftShadowMap;
+  renderer.shadowMap.type = PCFShadowMap;
 
   const scene = new Scene();
+  const params = new URLSearchParams(location.search);
+  // Promo capture mode (?promo): always the same clear day.
+  const promo = params.has('promo');
+  const startPhase = params.get('time') as Phase;
+  const daytime = new Daytime(PHASES.some((p) => p.id === startPhase) && !promo ? startPhase : 'day');
+  daytime.frozen = promo;
   scene.background = new Color(FOG.color);
   scene.fog = new Fog(FOG.color, FOG.near, FOG.far);
   // Blue gradient sky with the sun and soft cumulus; its horizon is the fog colour.
-  const sky = createSky(FOG.color);
+  const noise = seaNoiseTexture(QUALITY.lite ? 128 : 256);
+  const sky = createSky(noise);
   scene.add(sky.group);
-  const hemi = new HemisphereLight('#d3e6ff', '#7d9a78', HEMI);
+  const hemi = new HemisphereLight('#d3e6ff', '#7d9a78', 1.3);
   scene.add(hemi);
-  const sun = new DirectionalLight('#ffe0b0', SUN);
+  const sun = new DirectionalLight('#ffe0b0', 2.9);
   sun.castShadow = true;
   sun.shadow.mapSize.set(QUALITY.shadowMap, QUALITY.shadowMap);
   Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 1, far: 170 });
@@ -280,7 +327,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   // World
   const markers = buildMarkers(content);
-  const islandColliders: BlobCollider[] = ZONES.map((z) => ({ x: z.x, z: z.z, radii: ISLAND_SHAPES[z.id] }));
+  const islandColliders: BlobCollider[] = [...ZONES.map((z) => ({ x: z.x, z: z.z, radii: ISLAND_SHAPES[z.id] })), PURA_COLLIDER];
   // Keep the race line clear: gates and the midpoints between them.
   const raceLine = RACE_IDS.flatMap((id) =>
     RACES[id].gates.flatMap((g, i, all) => {
@@ -288,7 +335,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       return [g, { x: (g.x + n.x) / 2, z: (g.z + n.z) / 2 }];
     }),
   );
-  const rocks = scatterRocks(34, [...markers, ...raceLine]);
+  const rocks = scatterRocks(34, [...markers, ...raceLine, ...PLACE_CLEARANCE]);
   const buoyColliders = markers.map((m) => ({ x: m.x, z: m.z, r: MARKER_RADIUS * (m.featured ? 1.25 : 1) }));
   // Name monument in the sea just ahead of the spawn.
   const monument = createMonument('WEDANTA', content.profile.role);
@@ -304,10 +351,25 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   raceBoardLabel.position.set(RACE_BOARD.x, 6, RACE_BOARD.z);
   raceBoardLabel.visible = false;
   scene.add(raceBoardLabel);
-  const colliders = [...islandColliders, ...rocks, ...buoyColliders, ...monumentColliders, ...kraken.colliders, { x: RACE_BOARD.x - 2.4, z: RACE_BOARD.z, r: 2.2 }, { x: RACE_BOARD.x + 2.4, z: RACE_BOARD.z, r: 2.2 }];
+  let raftYaw = 0;
+  const raftColliders: CircleCollider[] = [-2.4, 2.4].map((x) => ({ x: RACE_BOARD.x + x, z: RACE_BOARD.z, r: 2.2 }));
+  // Discoveries, the hidden places, and the cannons.
+  const log = new CaptainLog(content.bottles.map((b) => b.id), storage());
+  const particles = createParticles();
+  scene.add(particles.points);
+  const bottleTaken = (i: number) => !content.bottles[i] || log.hasRead(content.bottles[i].id);
+  const places = createPlaces(bottleTaken);
+  scene.add(places.group);
+  const cannons = createCannons(barrelSpots(9, [...rocks, ...raceLine, ...PLACE_CLEARANCE, { ...KRAKEN, r: 14 }, { ...RACE_BOARD, r: 8 }]), {
+    shore: (x, z) => field.distance(x, z),
+    krakenAt: (x, z, y) => kraken.struck(x, z, y),
+  });
+  scene.add(cannons.group);
+  const colliders = [...islandColliders, ...rocks, ...buoyColliders, ...monumentColliders, ...kraken.colliders, ...raftColliders, ...WRECK_COLLIDERS, ...JUKUNG_COLLIDERS, ...cannons.colliders];
 
-  const field = buildShoreField(islandColliders, [...rocks, ...monumentColliders.map((c) => ({ ...c, r: c.r * 0.5 }))], WORLD_RADIUS + 40);
-  const water = createWater(field, FOG);
+  const field = buildShoreField(islandColliders, [...rocks, ...WRECK_COLLIDERS.slice(3), ...monumentColliders.map((c) => ({ ...c, r: c.r * 0.5 }))], WORLD_RADIUS + 40);
+  const mirror = QUALITY.lite ? null : createReflection();
+  const water = createWater(field, FOG, noise, mirror);
   scene.add(water.mesh);
   onProgress(0.72);
   await new Promise((r) => setTimeout(r, 0));
@@ -341,6 +403,20 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const wake = createWake(260);
   scene.add(wake.mesh);
 
+  // Night: lanterns, torches and light buoys, and what the sea mirrors.
+  const lamps = createLamps();
+  scene.add(lamps.group);
+  lamps.collect(world.group);
+  lamps.collect(monument.group);
+  lamps.collect(ship.root, true);
+  markers.forEach((m, i) => lamps.add(buoys.lights[i], { color: m.color, size: 1.7, power: 1.1 }, null, 2.6 + (i % 5) * 0.35));
+  for (const o of places.fixed) lamps.collect(o);
+  for (const at of places.lanterns) lamps.add(at, { color: '#ffb04a', size: 1.7, power: 0.95 });
+  const lantern = new Vector3();
+  const fireflies = createFireflies(ZONES.map((z) => ({ x: z.x, z: z.z, r: z.r * 0.72, y: world.peaks[z.id] * 0.55 })));
+  scene.add(fireflies.points);
+  if (mirror) for (const o of [...world.mirrored, ...places.mirrored, monument.group, ship.root, hemi, sun]) reflective(o);
+
   // Race around the Mini-games island, a guide arrow, and dolphins that sometimes swim along.
   const courses = RACE_IDS.map((id) => createRaceCourse(id, RACES[id].gates));
   for (const c of courses) scene.add(c.group);
@@ -366,28 +442,13 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const sea = (x: number, z: number) => waveSample(x, z, time, damping(field.distance(x, z)), ws);
   const seaHeight = (x: number, z: number) => sea(x, z).h;
 
-  // Camera rig: fixed world orientation, follows with damping and a small look-ahead. Low and behind the ship,
-  // aimed above it, so the horizon, the blue sky and the clouds are in view (the same framing as the share poster).
-  // Two views, toggled with V or the camera button: 'sail' (low, behind the ship) and 'chart' (high, top-down,
-  // the original view). The switch glides along an arc instead of cutting.
-  const VIEWS = {
-    sail: { offset: new Vector3(0, 9, 20), aim: new Vector3(0, 3, -8) },
-    chart: { offset: new Vector3(0, 30, 24), aim: new Vector3(0, 0, 0) },
-  };
-  type View = keyof typeof VIEWS;
-  let view: View = localStorage.getItem('banyuning:view') === 'chart' ? 'chart' : 'sail';
-  let viewT = view === 'chart' ? 1 : 0; // 0 = sail, 1 = chart
-  const OFFSET = new Vector3().copy(VIEWS[view].offset);
-  const AIM = new Vector3().copy(VIEWS[view].aim);
-  const aimAt = new Vector3();
-  /** Blends the two views; eased, with a little extra lift mid-way so the camera swings up and over. */
-  const applyView = (t: number) => {
-    const e = t * t * (3 - 2 * t);
-    OFFSET.lerpVectors(VIEWS.sail.offset, VIEWS.chart.offset, e);
-    OFFSET.y += Math.sin(Math.PI * e) * 4;
-    AIM.lerpVectors(VIEWS.sail.aim, VIEWS.chart.aim, e);
-  };
-  const target = new Vector3(boat.x, 0, boat.z);
+  // First visit: the view that turns with the ship, unless the visitor asked for less motion.
+  const storedView = localStorage.getItem('banyuning:view');
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const rig = new CameraRig(camera, promo ? 'sail' : isView(storedView) ? storedView : reduceMotion ? 'sail' : 'chase');
+  rig.jump(boat.x, boat.z, boat.heading);
+  const target = rig.target;
+  const overLand = (x: number, z: number) => 1 - MathUtils.smoothstep(field.distance(x, z), 0.5, 5);
 
   const input = new Input(hud);
   const sound = new Soundtrack();
@@ -419,9 +480,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let near: Marker | null = null;
   let nearBoard = false;
   let running = false;
-  // Promo capture mode (?promo): no render loop and no HUD chrome. A script drives the ship and the camera frame by
+  // Promo capture (?promo): no render loop and no HUD chrome. A script drives the ship and the camera frame by
   // frame through window.__promo (see promo/scripts/capture.mjs).
-  const promo = new URLSearchParams(location.search).has('promo');
   let promoCtl: ((b: typeof boat, t: number) => { throttle: number; steer: number; boost: boolean }) | null = null;
   let promoRaces = true;
   let promoLabels = true;
@@ -433,7 +493,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     html.classList.add('fading');
     const apply = () => {
       Object.assign(boat, createBoat(x, z, heading));
-      target.set(x, 0, z);
+      rig.jump(x, z, heading);
       html.classList.remove('fading');
     };
     if (running) setTimeout(apply, 220);
@@ -446,6 +506,13 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   const ui = new UI(hud, {
     total: markers.length,
+    log,
+    onOpenLog: () => {
+      if (!running) return;
+      ui.openLog();
+      sound.chime();
+      input.enabled = false;
+    },
     map: { rocks, markers, kraken: KRAKEN, monument: { x: SPAWN.x, z: SPAWN.z - 17 }, raceOffice: RACE_BOARD },
     onOpenProfile: () => {
       const m = markers.find((k) => k.key === 'profile');
@@ -527,6 +594,17 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   ship.crownAnchor.add(crown); // floats over the little house on deck, rocking with the ship
   let crowned = false;
 
+  /** Writes something down in the captain's log and tells the visitor, once. */
+  const announce = (d: Discovery | null) => {
+    if (!d || promo) return;
+    ui.announce(`Captain's log · ${log.count}/${log.total}`, d.title, d.text);
+    sound.discover();
+    if (input.isTouchUI()) navigator.vibrate?.([20, 40, 20]);
+  };
+  const discover = (id: DiscoveryId) => {
+    if (!promo && !log.has(id)) announce(log.find(id));
+  };
+
   // Missions: the guided route from the start to the profile and the other islands.
   const missions = new Missions(hud, buildMissions(markers), () => input.isTouchUI());
   const missionCtx: MissionCtx = { openKey: null };
@@ -556,30 +634,90 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   viewBtn.type = 'button';
   viewBtn.id = 'btn-view';
   viewBtn.className = 'icon-btn';
+  const VIEW_NAMES: Record<View, string> = { chase: 'Follow the ship', sail: 'Look north', chart: 'From above' };
   const renderView = () => {
-    const chart = view === 'chart';
-    viewBtn.innerHTML = chart
-      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 17c3-2 5-2 8 0s5 2 8 0 3-1 4-1" fill="none" stroke="#17394a" stroke-width="2" stroke-linecap="round"/><path d="M12 3v10M12 4l6 7h-6" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M7 13h10l-2 3H9z" fill="#c98a4b" stroke="#17394a" stroke-width="1.8" stroke-linejoin="round"/></svg><kbd>V</kbd>'
-      : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#f6e7c4" stroke="#17394a" stroke-width="2"/><path d="M12 5l2.2 7H9.8z" fill="#d8432f" stroke="#17394a" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 19l-2.2-7h4.4z" fill="#17394a"/></svg><kbd>V</kbd>';
-    viewBtn.title = chart ? 'Sail view (V)' : 'Top-down view (V)';
+    // The button shows the view it switches to.
+    const next = nextView(rig.view);
+    viewBtn.innerHTML = `${viewIcons[next]}<kbd>V</kbd>`;
+    viewBtn.title = `View: ${VIEW_NAMES[next]} (V)`;
     viewBtn.setAttribute('aria-label', viewBtn.title);
   };
   const toggleView = () => {
-    view = view === 'chart' ? 'sail' : 'chart';
-    localStorage.setItem('banyuning:view', view);
+    rig.setView(nextView(rig.view));
+    localStorage.setItem('banyuning:view', rig.view);
+    toast(VIEW_NAMES[rig.view], 1.2);
     renderView();
   };
   viewBtn.addEventListener('click', () => {
     toggleView();
     viewBtn.blur();
   });
-  addEventListener('keydown', (e) => {
-    if (e.code !== 'KeyV' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || ui.openKey || ui.mapOpen) return;
-    if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return;
-    toggleView();
-  });
   renderView();
   soundBtn.before(viewBtn);
+
+  // Time of day: the sky runs by itself, this skips ahead to the next part of the day.
+  const skyBtn = Object.assign(document.createElement('button'), { type: 'button', id: 'btn-sky', className: 'icon-btn' });
+  let skyShown: Phase | null = null;
+  const renderSky = () => {
+    if (skyShown === daytime.phase) return;
+    skyShown = daytime.phase;
+    const next = nextPhase(skyShown);
+    skyBtn.innerHTML = `${skyIcons[next.id]}<kbd>T</kbd>`;
+    skyBtn.title = `Skip to ${next.label.toLowerCase()} (T)`;
+    skyBtn.setAttribute('aria-label', skyBtn.title);
+  };
+  const skipTime = () => {
+    const label = daytime.skip().label;
+    renderSky();
+    return label;
+  };
+  skyBtn.addEventListener('click', () => {
+    toast(skipTime(), 1.4);
+    skyBtn.blur();
+  });
+  renderSky();
+  soundBtn.before(skyBtn);
+
+  // Photo mode.
+  let shot = false;
+  const photo = new PhotoMode(hud, {
+    capture: () => {
+      draw();
+      return canvas;
+    },
+    nextTime: skipTime,
+    onShot: () => {
+      shot = true;
+      sound.shutter();
+    },
+    onClose: () => {
+      rig.setPhoto(false);
+      input.enabled = running && !ui.openKey && !ui.mapOpen;
+      if (shot) discover('photo');
+    },
+  });
+  const openPhoto = () => {
+    if (!running || photo.open || sinking) return;
+    if (race.phase === 'racing') return toast(`${flagIcon} Finish the race first`);
+    rig.setPhoto(true);
+    input.enabled = false;
+    photo.toggle(true);
+  };
+  const photoBtn = Object.assign(document.createElement('button'), { type: 'button', id: 'btn-photo', className: 'icon-btn', title: 'Photo mode (P)', innerHTML: `${photoIcon}<kbd>P</kbd>` });
+  photoBtn.setAttribute('aria-label', photoBtn.title);
+  photoBtn.addEventListener('click', () => {
+    photoBtn.blur();
+    openPhoto();
+  });
+  soundBtn.before(photoBtn);
+
+  const shortcuts: Record<string, () => void> = { KeyV: toggleView, KeyT: () => toast(skipTime(), 1.4), KeyP: openPhoto };
+  addEventListener('keydown', (e) => {
+    const run = shortcuts[e.code];
+    if (!run || !running || e.repeat || e.ctrlKey || e.metaKey || e.altKey || ui.openKey || ui.mapOpen || ui.asking) return;
+    if ((e.target as HTMLElement | null)?.closest?.('input, textarea')) return;
+    run();
+  });
 
   // Panel open/close keeps the URL hash in sync (#projects/kawal), so links are shareable and Back closes it.
   // Only history entries pushed by this page load are ever stepped back over, and Back/Forward never moves the
@@ -617,18 +755,35 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   /** 0 = afloat; counts up while the boat sinks past the edge of the map. */
   let sinking = 0;
   /** Storm darkness near the edge (0 calm .. 1 at the edge), lightning timer and the one-time warning. */
-  let stormMix = 0;
   let stormHeard = 0;
   let flash = 0;
-  let flashWas = false;
   let stormWarned = false;
-  const FOG_COLOR = new Color(FOG.color);
   const STORM_COLOR = new Color('#46505b');
   const stormFog = new Color();
+  const stormNow = new Color();
+  const PLANKTON = new Color('#58e6ff');
   const stormEl = document.createElement('div');
   stormEl.id = 'storm';
   hud.prepend(stormEl);
+  /** Sailed into the storm and not back out yet. */
+  let brave = false;
+  let nightSail = 0;
+  let bellClock = 0;
+  let bellNote = 3;
+  let kick = 0;
+  const daylightTint = new Color();
+  input.onFire = () => {
+    if (ui.openKey || ui.mapOpen || sinking) return;
+    const v = boatVelocity(boat);
+    const n = cannons.fire(boat, v, ship.root.position.y, kraken.rise > 0.55 ? [KRAKEN] : [], particles);
+    if (!n) return;
+    sound.cannon(n);
+    shake = Math.min(1, shake + 0.28);
+    kick = 1;
+    if (input.isTouchUI()) navigator.vibrate?.(20);
+  };
   input.onReset = () => {
+    brave = false;
     sinking = 0;
     teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
   };
@@ -648,17 +803,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   // Deep link: start right in front of the marker; the panel opens once the scene is revealed.
   const deepLink = markerFromHash(markers, location.hash);
   if (deepLink) travelTo(deepLink);
-  let zoom = 1;
   let introZoom = 0.42; // starts close above the ship, then eases out (a taste of the M3 reveal)
   let shake = 0;
 
-  addEventListener(
-    'wheel',
-    (e) => {
-      zoom = MathUtils.clamp(zoom * Math.exp(e.deltaY * 0.001), 0.6, 1.6);
-    },
-    { passive: true },
-  );
+  bindLook(canvas, rig, () => running && !ui.openKey && !ui.mapOpen);
 
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight, false);
@@ -670,9 +818,9 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   addEventListener('resize', resize);
   resize();
 
-  const debug = new URLSearchParams(location.search).has('debug');
+  const debug = params.has('debug');
   // Lets testers move the boat and art-direct shots (the share poster) from the console.
-  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins, __renderer: renderer, __scene: scene, __camera: camera });
+  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins, __renderer: renderer, __scene: scene, __camera: camera, __daytime: daytime, __rig: rig, __places: places, __cannons: cannons, __log: log });
   const fpsEl = debug ? hud.appendChild(Object.assign(document.createElement('div'), { id: 'fps' })) : null;
   let frames = 0;
   let fpsTime = 0;
@@ -692,7 +840,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const revealCenter = new Vector3(boat.x, 0, boat.z);
   let revealT = -1; // seconds since start; -1 = waiting
   let revealR = 0; // current radius of the ring
-  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const popEase = (p: number) => {
     if (p <= 0) return 0;
     if (p >= 1) return 1;
@@ -742,16 +889,28 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   addPops(monument.group);
   const labelRoot = { children: zoneLabels, updateMatrixWorld() {} } as unknown as Object3D;
   addPops(labelRoot);
+  addPops({ children: places.fixed, updateMatrixWorld() {} } as unknown as Object3D);
   const revealed = (x: number, z: number) => revealT < 0 ? false : Math.hypot(x - revealCenter.x, z - revealCenter.z) < revealR;
-  const lateGroups = [buoys.group, ...courses.map((c) => c.group), kraken.group];
+  const lateGroups = [buoys.group, places.moving, cannons.group, ...courses.map((c) => c.group), kraken.group];
 
+  /** A ring that fades to nothing at both rims (additive: black adds nothing). */
+  const softRing = (inner: number) => {
+    const geo = new RingGeometry(inner, 1, 160, 6).rotateX(-Math.PI / 2);
+    const p = geo.attributes.position;
+    const shade: number[] = [];
+    for (let i = 0; i < p.count; i++) {
+      const k = Math.max(0, Math.sin(((Math.hypot(p.getX(i), p.getZ(i)) - inner) / (1 - inner)) * Math.PI)) ** 1.6;
+      shade.push(k, k, k);
+    }
+    return geo.setAttribute('color', new Float32BufferAttribute(shade, 3));
+  };
   const revealRing = new Mesh(
-    new RingGeometry(0.96, 1, 160).rotateX(-Math.PI / 2),
-    new MeshBasicMaterial({ color: '#fff6dc', transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+    softRing(0.93),
+    new MeshBasicMaterial({ vertexColors: true, color: '#fff6dc', transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
   );
   const revealGlow = new Mesh(
-    new RingGeometry(0.9, 1.0, 160).rotateX(-Math.PI / 2),
-    new MeshBasicMaterial({ color: '#7fe8e0', transparent: true, opacity: 0.12, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+    softRing(0.84),
+    new MeshBasicMaterial({ vertexColors: true, color: '#7fe8e0', transparent: true, opacity: 0.12, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
   );
   revealRing.renderOrder = revealGlow.renderOrder = 5;
   scene.add(revealGlow, revealRing);
@@ -797,9 +956,9 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     acc += dt;
     let impact = 0;
     while (acc >= FIXED_DT) {
-      stepBoat(boat, sinking ? NO_CONTROLS : promoCtl ? promoCtl(boat, time) : input.controls(boat.heading), FIXED_DT);
+      stepBoat(boat, sinking ? NO_CONTROLS : promoCtl ? promoCtl(boat, time) : input.controls(rig.view === 'chase' ? null : wrapAngle(boat.heading - rig.yaw)), FIXED_DT);
       impact = Math.max(impact, collideBoat(boat, colliders, Infinity));
-      if (ui.openKey) {
+      if (ui.openKey || photo.open) {
         // Anchored while a panel is open: the ship eases to a stop instead of drifting away from what you opened.
         const k = Math.exp(-5 * FIXED_DT);
         boat.u *= k;
@@ -810,7 +969,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
     if (running && !sinking && !promo) {
       missionCtx.openKey = ui.openKey;
-      const done = missions.update(missionCtx, boat);
+      const done = missions.update(missionCtx, boat, rig.yaw);
       if (done) {
         sound.chime();
         toast(done === 'all' ? `${trophyIcon} <b>All missions complete!</b> Banyuning is yours to explore.` : `${flagIcon} Mission complete: <b>${done}</b>`, 3);
@@ -856,6 +1015,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       foamBurst(boat.x, boat.z, 8, 2.2, 0.7);
     } else if (ev === 'finish') {
       sound.chime();
+      discover('race');
       foamBurst(boat.x, boat.z, 20, 3.2, 0.9);
       const best = race.best[race.course]!;
       const record = best === race.result;
@@ -899,7 +1059,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     if (kev.rose) {
       shake = 1;
       sound.bump(1);
-      toast(`${tentacleIcon} The <b>Kraken</b> wakes! Keep your distance`, 3);
+      toast(`${tentacleIcon} The <b>Kraken</b> wakes! Keep your distance, or fight back`, 3);
+      discover('kraken');
     }
     if (kev.slam && !sinking) {
       shoveBoat(boat, kev.slam.x, kev.slam.z, 16);
@@ -919,8 +1080,61 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       wake.spawn(KRAKEN.x + Math.cos(a) * r, KRAKEN.z + Math.sin(a) * r, (-Math.sin(a) * sp - Math.cos(a) * 0.9), (Math.cos(a) * sp - Math.sin(a) * 0.9), 2.2, 1.1, 0.55);
     }
 
-    const openWater = Math.min(...ZONES.map((z) => Math.hypot(boat.x - z.x, boat.z - z.z) - z.r)) > 22 && kd > 45 && !racing;
+    const openWater = Math.min(...ZONES.map((z) => Math.hypot(boat.x - z.x, boat.z - z.z) - z.r)) > 22 && kd > 45 && !racing && !placeAt(boat.x, boat.z);
     dolphins.update(dt, time, boat, sea, openWater && running && !sinking);
+    if (dolphins.active) discover('dolphins');
+
+    // Cannonballs in the air, and what they hit.
+    for (const hit of cannons.update(dt, time, sea, particles)) {
+      if (hit.kind === 'water') {
+        sound.splash(0.4);
+        foamBurst(hit.x, hit.z, 6, 1.6, 0.7);
+      } else if (hit.kind === 'land') sound.bump(0.25);
+      else if (hit.kind === 'barrel') {
+        sound.crack();
+        foamBurst(hit.x, hit.z, 10, 2.4, 0.8);
+        const d = log.hitBarrel();
+        if (d) announce(d);
+        else if (!log.has('gunner') && !promo) toast(`${cannonIcon} Barrel down! <b>${log.barrels}/${BARRELS_NEEDED}</b>`, 1.6);
+      } else {
+        sound.bump(1);
+        shake = Math.min(1, shake + 0.4);
+        foamBurst(hit.x, hit.z, 10, 2.6, 0.8);
+        if (kraken.hurt()) {
+          foamBurst(KRAKEN.x, KRAKEN.z, 24, 5, 1);
+          toast(`${tentacleIcon} The Kraken has had <b>enough</b>!`, 3);
+          discover('tamer');
+        }
+      }
+    }
+
+    // Hidden places: the temple, the wreck, the fishing fleet, the whale and the bottles.
+    const pev = places.update(dt, time, boat, sea, particles);
+    const whaleD = Math.hypot(places.whale.position.x - boat.x, places.whale.position.z - boat.z);
+    if (pev.breath) sound.breath(1 - whaleD / 75);
+    if (pev.slap) sound.splash(1 - whaleD / 90);
+    if (running && !sinking && !promo) {
+      const here = placeAt(boat.x, boat.z);
+      if (here && here !== 'whale') discover(here);
+      if (whaleD < 19 && places.whale.visible && places.whale.position.y > -2) discover('whale');
+      const bottle = pev.bottle === undefined ? undefined : content.bottles[pev.bottle];
+      if (bottle && !log.hasRead(bottle.id)) {
+        const d = log.readBottle(bottle.id);
+        ui.letter(bottle.message, log.bottlesRead);
+        sound.gangsa(4);
+        sound.gangsa(6, 0.14);
+        foamBurst(boat.x, boat.z, 6, 1.6, 0.6);
+        announce(d);
+      }
+      // Bronze keys drift over from the temple.
+      const templeD = Math.hypot(PLACES.pura.x - boat.x, PLACES.pura.z - boat.z);
+      bellClock -= dt;
+      if (templeD < 75 && bellClock <= 0) {
+        bellClock = [0.4, 0.8, 0.8, 1.6, 3.2][Math.floor(Math.random() * 5)];
+        bellNote = MathUtils.clamp(bellNote + Math.floor(Math.random() * 5) - 2, 0, 7);
+        sound.gangsa(bellNote, 0, 0.7 * (1 - templeD / 75));
+      }
+    }
 
     // Storm at the edge of the map: the sky darkens and lightning flashes as a warning before the sea takes the ship.
     const fromCentre = Math.hypot(boat.x, boat.z);
@@ -937,24 +1151,39 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       sound.thunder(0.6 + stormT * 0.4, 0.15 + Math.random() * 0.7); // the light first, then the sound
     }
     flash = Math.max(0, flash - dt);
-    storm.update(time, boat.x, boat.z, stormT, flash > 0 ? 0.6 + flash * 2 : 0, scene.fog as Fog, camera);
-    if (Math.abs(stormT - stormMix) > 0.002 || flash > 0 || flashWas) {
-      stormMix = stormT;
-      flashWas = flash > 0;
-      stormFog.copy(FOG_COLOR).lerp(STORM_COLOR, stormT * 0.85);
-      (scene.background as Color).copy(stormFog);
-      sky.setStorm(stormT * 0.85);
-      scene.fog!.color.copy(stormFog);
-      water.uniforms.uFog.value.copy(stormFog);
-      const near = FOG.near - stormT * 50;
-      const far = FOG.far - stormT * 90;
-      Object.assign(scene.fog!, { near, far });
-      water.uniforms.uFogNear.value = near;
-      water.uniforms.uFogFar.value = far;
-      hemi.intensity = HEMI * (1 - 0.5 * stormT) + (flash > 0 ? 2.2 : 0);
-      sun.intensity = SUN * (1 - 0.6 * stormT);
-      stormEl.style.opacity = String(stormT);
+    // Light of the moment: the time of day, darkened by the storm.
+    daytime.update(dt, stormT * 0.85);
+    const day = daytime.sky;
+    renderSky();
+    if (day.night > 0.85 && Math.abs(boat.u) > 6 && running) nightSail += dt;
+    if (nightSail > 4) discover('night');
+    if (stormT > 0.45) brave = true;
+    if (sinking) brave = false;
+    if (brave && stormT === 0) {
+      brave = false;
+      discover('storm');
     }
+    const daylight = 1 - 0.72 * day.night;
+    stormNow.copy(STORM_COLOR).multiplyScalar(daylight * daylight);
+    stormFog.copy(day.horizon).lerp(stormNow, stormT * 0.85);
+    (scene.background as Color).copy(stormFog);
+    const fog = scene.fog as Fog;
+    fog.color.copy(stormFog);
+    fog.near = FOG.near - stormT * 50;
+    fog.far = FOG.far - stormT * 90;
+    water.uniforms.uFog.value.copy(stormFog);
+    water.uniforms.uFogNear.value = fog.near;
+    water.uniforms.uFogFar.value = fog.far;
+    water.light(day, stormT);
+    hemi.color.copy(day.sky);
+    hemi.groundColor.copy(day.ground);
+    hemi.intensity = day.fill * (1 - 0.5 * stormT) + (flash > 0 ? 2.2 : 0);
+    sun.color.copy(day.sun);
+    sun.intensity = day.sunPower * (1 - 0.6 * stormT);
+    // Stirred plankton glows at night, so the ship leaves a trail of light.
+    wake.tint.copy(day.sea).lerp(PLANKTON, day.night * day.night * 0.8);
+    storm.update(time, boat.x, boat.z, stormT, flash > 0 ? 0.6 + flash * 2 : 0, fog, camera, daylight);
+    stormEl.style.opacity = String(stormT);
     if (running && !sinking && stormT > 0.05 && !stormWarned) {
       stormWarned = true;
       toast(`${stormIcon} <b>Storm ahead!</b> Turn back, or the sea will take your ship.`, 3.4);
@@ -977,7 +1206,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     ship.root.position.set(boat.x, w.h + 0.12 + hopY + sinkY, boat.z);
     ship.root.rotation.y = boat.heading;
     ship.body.rotation.x = pitch + Math.atan(slopeF) * 0.9 - sinking * 0.35;
-    ship.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9;
+    kick = Math.max(0, kick - dt * 1.8);
+    ship.body.rotation.z = MathUtils.clamp(boat.angVel * boat.u * 0.012, -0.25, 0.25) + Math.atan(slopeR) * 0.9 + Math.sin(kick * 9) * kick * 0.07;
     ship.sail.rotation.y = 0.22 + Math.sin(time * 0.9) * 0.04 + MathUtils.clamp(boat.angVel * 0.15, -0.2, 0.2);
     ship.waveFlag(time);
     boatShadow.position.set(boat.x, w.h + 0.16, boat.z);
@@ -989,7 +1219,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     // Otherwise it points at the current mission's target while the mission card is open.
     const missionGoal = racing || promo ? null : missions.target;
     const goal = missionGoal ?? RACES[race.course].gates[racing ? race.next : 0];
-    const showArrow = running && !sinking && !ui.openKey && (racing || (!!missionGoal && Math.hypot(missionGoal.x - boat.x, missionGoal.z - boat.z) > 10));
+    const showArrow = running && !sinking && !ui.openKey && !photo.open && (racing || (!!missionGoal && Math.hypot(missionGoal.x - boat.x, missionGoal.z - boat.z) > 10));
     arrow.update(time, boat.x, w.h, boat.z, goal.x, goal.z, showArrow);
 
     // Wake: foam peeling off the stern and the bow in a V, plus small ripples when drifting.
@@ -1019,28 +1249,18 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
     // Camera
     const v = boatVelocity(boat);
-    const kc = 1 - Math.exp(-5 * dt);
     // With a panel open, shift the view so the boat stays visible beside the side sheet / above the bottom sheet.
     const sheet = innerWidth <= 640;
-    const shiftX = ui.openKey && !sheet ? 9 * zoom : 0;
-    const shiftZ = ui.openKey && sheet ? 15 * zoom : 0;
-    target.x += (boat.x + v.x * 0.45 + shiftX - target.x) * kc;
-    target.z += (boat.z + v.z * 0.45 + shiftZ - target.z) * kc;
+    const shift = { x: ui.openKey && !sheet ? 9 * rig.zoom : 0, y: ui.openKey && sheet ? 15 * rig.zoom : 0 };
     if (running) introZoom += (1 - introZoom) * (1 - Math.exp(-1.6 * dt));
     shake = Math.max(0, shake - dt * 2.5);
     updateReveal(dt);
-    const viewGoal = view === 'chart' ? 1 : 0;
-    if (viewT !== viewGoal) {
-      viewT = viewGoal > viewT ? Math.min(viewGoal, viewT + dt / 1.1) : Math.max(viewGoal, viewT - dt / 1.1);
-      applyView(viewT);
-    }
-    camera.position.copy(OFFSET).multiplyScalar(zoom * introZoom).add(target);
+    rig.update(dt, { x: boat.x, z: boat.z, vx: v.x, vz: v.z, heading: boat.heading }, shift, introZoom, overLand);
     camera.position.x += (Math.random() - 0.5) * shake * 0.8;
     camera.position.y += (Math.random() - 0.5) * shake * 0.8;
-    camera.lookAt(aimAt.copy(AIM).multiplyScalar(zoom * introZoom).add(target));
     if (debug) (window as unknown as { __camHook?: (cam: typeof camera, t: number) => void }).__camHook?.(camera, time);
     promoCam?.(camera, boat, time);
-    sky.update(camera.position, dt);
+    sky.update(camera.position, dt, day, stormT * 0.85);
 
     // Sun and its shadow frustum follow the view (snapped to whole metres to avoid shimmering).
     const sx = Math.round(target.x);
@@ -1051,15 +1271,22 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     water.uniforms.uTime.value = time;
     water.follow(target.x, target.z);
     wind.value = time;
-    world.update(time);
+    world.update(time, day.night);
     buoys.update(sea, time);
+    ship.lantern.getWorldPosition(lantern).y += 1.3;
+    lamps.update(time, day.night, camera.position, water.uniforms, lantern, revealed);
+    const pxScale = (renderer.domElement.height * 0.5) / Math.tan(MathUtils.degToRad(camera.fov / 2));
+    fireflies.update(time, day.night, pxScale);
+    particles.update(dt, daylightTint.copy(day.sea).multiplyScalar(1 - 0.35 * stormT), pxScale);
 
     // Markers: prompt for the nearest one, titles for the ones around the boat.
-    near = running && !ui.openKey ? nearestMarker(markers, boat.x, boat.z) : null;
+    near = running && !ui.openKey && !photo.open ? nearestMarker(markers, boat.x, boat.z) : null;
     const boardD = Math.hypot(RACE_BOARD.x - boat.x, RACE_BOARD.z - boat.z);
-    nearBoard = running && !ui.openKey && !racing && boardD < TRIGGER_RADIUS + 3;
+    nearBoard = running && !ui.openKey && !photo.open && !racing && boardD < TRIGGER_RADIUS + 3;
     ui.setPrompt(near ?? (nearBoard ? { key: 'races', title: 'Races' } : null));
-    raceOffice.update(sea, RACE_BOARD.x, RACE_BOARD.z, 0, time); // boards face the camera
+    raftYaw = wrapAngle(raftYaw + wrapAngle(rig.yaw - raftYaw) * (1 - Math.exp(-1.2 * dt))); // the raft swings round to face the camera
+    raceOffice.update(sea, RACE_BOARD.x, RACE_BOARD.z, raftYaw, time);
+    raftColliders.forEach((c, i) => Object.assign(c, { x: RACE_BOARD.x + Math.cos(raftYaw) * (i ? 2.4 : -2.4), z: RACE_BOARD.z - Math.sin(raftYaw) * (i ? 2.4 : -2.4) }));
     boardFlip += dt;
     if (boardFlip > 7) {
       boardFlip = 0;
@@ -1071,6 +1298,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       crowned = true;
       crown.visible = true;
       if (!promo) toast(`${trophyIcon} <b>Every treasure found!</b> You're the king of Banyuning.`, 4);
+      discover('crown');
     }
     if (crown.visible) {
       crown.position.set(Math.cos(time * 1.4) * 0.12, Math.sin(time * 2.2) * 0.06, Math.sin(time * 1.4) * 0.12);
@@ -1082,17 +1310,21 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     for (let i = 0; i < markers.length; i++) {
       markerLabels[i].visible = revealed(markers[i].x, markers[i].z) && Math.hypot(markers[i].x - boat.x, markers[i].z - boat.z) < 26;
     }
-    // Promo capture can hide every floating name (islands, buoys, race signs) so the footage reads clean.
-    if (promo && !promoLabels) {
-      for (const l of [...markerLabels, ...zoneLabels, ...startSigns.map((s) => s.sign), raceBoardLabel]) l.visible = false;
-    }
+    // The island's name steps aside for the names of its buoys.
+    if (!pops.length) zoneLabels.forEach((l, i) => (l.visible = Math.hypot(ZONES[i].x - boat.x, ZONES[i].z - boat.z) > ZONES[i].r + 11));
+    // Photos and promo footage can go without the floating names.
+    if (photo.open || (promo && !promoLabels)) for (const l of allLabels) l.visible = false;
+    for (const l of allLabels) if (!pops.length || !zoneLabels.includes(l)) fitLabel(l, camera.position, 24);
   };
+
+  const allLabels = [...markerLabels, ...zoneLabels, ...startSigns.map((s) => s.sign), raceBoardLabel];
 
   // Shadows are half the work of a frame: the light version redraws them every second one and skips small parts.
   renderer.shadowMap.autoUpdate = false;
   let drawn = 0;
   const draw = () => {
     renderer.shadowMap.needsUpdate = drawn++ % QUALITY.shadowEvery === 0;
+    mirror?.render(renderer, scene, camera);
     renderer.render(scene, camera);
   };
   if (QUALITY.lite) {
@@ -1159,10 +1391,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
         setToasts(on: boolean) { promoToasts = on; if (!on) toastEl.hidden = true; },
         teleport(x: number, z: number, heading: number) {
           Object.assign(boat, createBoat(x, z, heading));
-          target.set(x, 0, z);
+          rig.jump(x, z, heading);
           sinking = 0;
         },
-        setView(v: View) { view = v; viewT = v === 'chart' ? 1 : 0; applyView(viewT); },
+        setView(v: View) { rig.setView(v, true); },
         openMarker(key: string) { const m = markers.find((k) => k.key === key); if (m) openPanel(m, false); },
         openRaces() { ui.openRaces(race.best); },
         closePanel() { if (ui.openKey) { ui.closePanel(); input.enabled = true; } },
