@@ -101,10 +101,10 @@ export const cannonIcon = svg(
   // `--ic-gap` is the colour behind the icon: it cuts the wheel and the barrel's bands out of the gun.
   `<g transform="translate(.4 1.2) rotate(-24 10 11)" fill="currentColor">
      <circle cx=".9" cy="10.7" r="1.3"/><path d="M4.6 6.6C2.6 6.8 1.3 8.6 1.3 10.7s1.3 3.9 3.3 4.1l12.2-1v.9h2.6V6.7h-2.6v.9z"/>
-     <path d="M7.4 6v9.2M13.2 6.6v8.2" stroke="var(--ic-gap, #ecd8a8)" stroke-width="1"/>
+     <path d="M7.4 6v9.2M13.2 6.6v8.2" stroke="var(--ic-gap, #fcfbf7)" stroke-width="1"/>
      <path d="M21.3 10.7h2.2M20.9 7.6l1.7-1.3M20.9 13.8l1.7 1.3" stroke="#ffd23f" stroke-width="1.6" stroke-linecap="round"/>
    </g>
-   <circle cx="9.6" cy="17.7" r="5.4" fill="var(--ic-gap, #ecd8a8)"/><circle cx="9.6" cy="17.7" r="3.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+   <circle cx="9.6" cy="17.7" r="5.4" fill="var(--ic-gap, #fcfbf7)"/><circle cx="9.6" cy="17.7" r="3.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
    <path d="M9.6 14.2v7M6.1 17.7h7M7.1 15.2l5 5M12.1 15.2l-5 5" stroke="currentColor" stroke-width=".95"/><circle cx="9.6" cy="17.7" r="1.25" fill="currentColor"/>`,
 );
 
