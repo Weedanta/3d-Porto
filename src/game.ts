@@ -35,7 +35,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { Soundtrack } from './audio';
 import { createCannons, type Aim } from './cannons';
 import { BARRELS_NEEDED, CaptainLog, type Discovery, type DiscoveryId } from './discoveries';
-import { cannonIcon, drawFlag, flagIcon, photoIcon, skyIcons, stormIcon, tentacleIcon, trophyIcon, viewIcons, watchIcon, waveIcon } from './icons';
+import { cannonIcon, drawFlag, flagIcon, fullIcon, photoIcon, shrinkIcon, skyIcons, stormIcon, tentacleIcon, trophyIcon, viewIcons, watchIcon, waveIcon } from './icons';
+import { isFullscreen, onFullscreenChange, toggleFullscreen } from './fullscreen';
 import { createArrow, createDolphins, createKraken, createRaceCourse, createStormWall, STORM_START } from './fun';
 import { Input } from './input';
 import {
@@ -487,6 +488,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let promoLabels = true;
   let promoCam: ((cam: PerspectiveCamera, b: typeof boat, t: number) => void) | null = null;
 
+  /** Seconds since the sea swallowed the ship; 0 = afloat. */
+  let sinking = 0;
+  let rescued = false;
+
   /** Moves the boat instantly (behind a short fade) and snaps the camera. */
   const teleport = (x: number, z: number, heading: number) => {
     const html = document.documentElement;
@@ -494,6 +499,9 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     const apply = () => {
       Object.assign(boat, createBoat(x, z, heading));
       rig.jump(x, z, heading);
+      // Only now is the ship back on the map: any sooner and the edge would pull it under a second time.
+      sinking = 0;
+      rescued = false;
       html.classList.remove('fading');
     };
     if (running) setTimeout(apply, 220);
@@ -619,6 +627,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     soundBtn.classList.toggle('off', sound.muted);
     soundBtn.setAttribute('aria-pressed', String(!sound.muted));
     soundBtn.title = sound.muted ? 'Turn music on' : 'Turn music off';
+    soundBtn.dataset.label = sound.muted ? 'Music off' : 'Music on';
   };
   soundBtn.addEventListener('click', () => {
     sound.setMuted(!sound.muted);
@@ -641,6 +650,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     viewBtn.innerHTML = `${viewIcons[next]}<kbd>V</kbd>`;
     viewBtn.title = `View: ${VIEW_NAMES[next]} (V)`;
     viewBtn.setAttribute('aria-label', viewBtn.title);
+    viewBtn.dataset.label = VIEW_NAMES[next];
   };
   const toggleView = () => {
     rig.setView(nextView(rig.view));
@@ -665,6 +675,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     skyBtn.innerHTML = `${skyIcons[next.id]}<kbd>T</kbd>`;
     skyBtn.title = `Skip to ${next.label.toLowerCase()} (T)`;
     skyBtn.setAttribute('aria-label', skyBtn.title);
+    skyBtn.dataset.label = `Skip to ${next.label.toLowerCase()}`;
   };
   const skipTime = () => {
     const label = daytime.skip().label;
@@ -705,11 +716,24 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   };
   const photoBtn = Object.assign(document.createElement('button'), { type: 'button', id: 'btn-photo', className: 'icon-btn', title: 'Photo mode (P)', innerHTML: `${photoIcon}<kbd>P</kbd>` });
   photoBtn.setAttribute('aria-label', photoBtn.title);
+  photoBtn.dataset.label = 'Photo mode';
   photoBtn.addEventListener('click', () => {
     photoBtn.blur();
     openPhoto();
   });
   soundBtn.before(photoBtn);
+
+  // Full screen, sideways on phones.
+  const fullBtn = hud.querySelector<HTMLElement>('#btn-full')!;
+  fullBtn.addEventListener('click', async () => {
+    fullBtn.blur();
+    const now = await toggleFullscreen();
+    if (now === 'unsupported') toast(`${innerHeight > innerWidth ? 'Turn your phone sideways for the wide view.<br>' : ''}For full screen, add this page to your <b>Home Screen</b>.`, 5);
+  });
+  onFullscreenChange(() => {
+    fullBtn.innerHTML = isFullscreen() ? shrinkIcon : fullIcon;
+    fullBtn.setAttribute('aria-label', isFullscreen() ? 'Leave full screen' : 'Full screen');
+  });
 
   const shortcuts: Record<string, () => void> = { KeyV: toggleView, KeyT: () => toast(skipTime(), 1.4), KeyP: openPhoto };
   addEventListener('keydown', (e) => {
@@ -752,8 +776,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     if (markerFromHash(markers, location.hash)) clearHash();
   });
 
-  /** 0 = afloat; counts up while the boat sinks past the edge of the map. */
-  let sinking = 0;
   /** Storm darkness near the edge (0 calm .. 1 at the edge), lightning timer and the one-time warning. */
   let stormHeard = 0;
   let flash = 0;
@@ -772,10 +794,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   let bellNote = 3;
   let kick = 0;
   const daylightTint = new Color();
+  const krakenAim = () => (kraken.rise > 0.55 ? [KRAKEN] : []);
   input.onFire = () => {
     if (ui.openKey || ui.mapOpen || sinking) return;
     const v = boatVelocity(boat);
-    const n = cannons.fire(boat, v, ship.root.position.y, kraken.rise > 0.55 ? [KRAKEN] : [], particles);
+    const n = cannons.fire(boat, v, ship.root.position.y, krakenAim(), particles);
     if (!n) return;
     sound.cannon(n);
     shake = Math.min(1, shake + 0.28);
@@ -784,7 +807,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   };
   input.onReset = () => {
     brave = false;
-    sinking = 0;
     teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
   };
   input.onAction = () => {
@@ -999,8 +1021,8 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       boat.u *= 1 - Math.min(1, dt * 1.5);
       boat.w *= 1 - Math.min(1, dt * 1.5);
       if (Math.random() < 0.3) foamBurst(boat.x + (Math.random() - 0.5) * 2, boat.z + (Math.random() - 0.5) * 2, 3, 0.8, 0.6);
-      if (sinking > 2.4) {
-        sinking = 0;
+      if (sinking > 2.4 && !rescued) {
+        rescued = true;
         teleport(SPAWN.x, SPAWN.z, SPAWN.heading);
       }
     }
@@ -1283,7 +1305,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     near = running && !ui.openKey && !photo.open ? nearestMarker(markers, boat.x, boat.z) : null;
     const boardD = Math.hypot(RACE_BOARD.x - boat.x, RACE_BOARD.z - boat.z);
     nearBoard = running && !ui.openKey && !photo.open && !racing && boardD < TRIGGER_RADIUS + 3;
-    ui.setPrompt(near ?? (nearBoard ? { key: 'races', title: 'Races' } : null));
+    // Something to shoot at abeam: the fire button lights up, and until the first hit a prompt says what it does.
+    const aimed = running && !sinking && !ui.openKey && !photo.open && !promo && cannons.aimed(boat, krakenAim());
+    document.documentElement.classList.toggle('target-near', aimed);
+    const teach = aimed && !log.barrels && !log.has('gunner') && !log.has('tamer');
+    ui.setPrompt(near ?? (nearBoard ? { key: 'races', title: 'Races' } : teach ? { key: 'fire', title: 'Fire the cannons!', fire: true } : null));
     raftYaw = wrapAngle(raftYaw + wrapAngle(rig.yaw - raftYaw) * (1 - Math.exp(-1.2 * dt))); // the raft swings round to face the camera
     raceOffice.update(sea, RACE_BOARD.x, RACE_BOARD.z, raftYaw, time);
     raftColliders.forEach((c, i) => Object.assign(c, { x: RACE_BOARD.x + Math.cos(raftYaw) * (i ? 2.4 : -2.4), z: RACE_BOARD.z - Math.sin(raftYaw) * (i ? 2.4 : -2.4) }));

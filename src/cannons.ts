@@ -14,12 +14,16 @@ export const RELOAD = 1.1;
 const GRAVITY = 9.8;
 const SPEED = 25; // metres per second over the water
 const RANGE = 42;
+/** Near enough for the visitor to see what the guns would hit. */
+const CLOSE = 30;
 const ARC = Math.cos((55 * Math.PI) / 180);
 const MUZZLES = [-0.7, 0.35];
 
 export interface Aim {
   x: number;
   z: number;
+  /** Height of the water it floats on (0 when unknown). */
+  y?: number;
 }
 
 /** Launch speed (up and flat) that brings a ball fired from height `h` down to the water `d` metres away. */
@@ -72,11 +76,11 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
   const balls = new InstancedMesh(new SphereGeometry(0.17, 14, 10), iron(), BALLS);
   balls.castShadow = true;
   balls.frustumCulled = false;
-  const live = Array.from({ length: BALLS }, () => ({ on: false, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }));
+  const live = Array.from({ length: BALLS }, () => ({ on: false, carry: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }));
 
   // Red barrels with a white band, lying low in the water.
   const barrels = barrelParts().map((b) => new InstancedMesh(b.geometry, b.material, spots.length));
-  const state = spots.map((s) => ({ ...s, gone: 0, k: 1 }));
+  const state = spots.map((s) => ({ ...s, y: 0, gone: 0, k: 1 }));
   const colliders: CircleCollider[] = spots.map((s) => ({ ...s, r: 0.75 }));
   const o = new Object3D();
   const group = new Object3D();
@@ -94,6 +98,10 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
     colliders,
     get ready() {
       return reload <= 0;
+    },
+    /** Whether something worth a broadside lies abeam, close by. */
+    aimed(boat: { x: number; z: number; heading: number }, extra: readonly Aim[]): boolean {
+      return pickTargets(boat, [...extra, ...state.filter((b) => !b.gone)]).some((t) => t && Math.hypot(t.x - boat.x, t.z - boat.z) < CLOSE);
     },
     /** Fires if the crew has reloaded. Returns how many balls left. */
     fire(boat: { x: number; z: number; heading: number }, vel: { x: number; z: number }, deck: number, extra: readonly Aim[], particles: Particles): number {
@@ -126,11 +134,12 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
             dx /= d;
             dz /= d;
           }
-          const shot = lob(d, y);
+          const shot = lob(d, y - (aim?.y ?? 0));
           // The second ball strays a little, so a broadside looks like one.
           const stray = aim ? (m < 0 ? 0 : 0.03) : (Math.random() - 0.5) * 0.12;
           Object.assign(ball, {
-            on: true, x, y, z,
+            // A well-aimed ball skims over the wave crests on its way, so it does not drown short of the target.
+            on: true, carry: aim ? shot.time : 0, x, y, z,
             vx: (dx - dz * stray) * shot.flat + (aim ? 0 : vel.x), vy: shot.up, vz: (dz + dx * stray) * shot.flat + (aim ? 0 : vel.z),
           });
           for (let i = 0; i < (QUALITY.lite ? 7 : 16); i++) {
@@ -151,6 +160,7 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
       const hits: Shot[] = [];
       live.forEach((b, i) => {
         if (b.on) {
+          b.carry -= dt;
           b.vy -= GRAVITY * dt;
           b.x += b.vx * dt;
           b.y += b.vy * dt;
@@ -171,7 +181,7 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
             b.on = false;
             hits.push({ kind: 'kraken', x: b.x, z: b.z });
             splashAt(particles, b.x, b.y, b.z, 1);
-          } else if (b.y < water) {
+          } else if (b.y < water && b.carry <= 0) {
             b.on = false;
             const land = hooks.shore(b.x, b.z) < 0;
             hits.push({ kind: land ? 'land' : 'water', x: b.x, z: b.z });
@@ -198,6 +208,7 @@ export function createCannons(spots: readonly Aim[], hooks: Hooks) {
         s.k += ((s.gone ? 0 : 1) - s.k) * (s.gone ? 1 : 1 - Math.exp(-4 * dt));
         colliders[i].x = s.gone ? 1e5 : s.x;
         const w = sea(s.x, s.z);
+        s.y = w.h;
         o.position.set(s.x, w.h + 0.12 - (1 - s.k) * 1.5, s.z);
         o.rotation.set(Math.PI / 2 - 0.25 + Math.sin(t * 1.2 + i) * 0.12, Math.sin(t * 0.5 + i * 2) * 0.3 + i, Math.sin(t * 0.8 + i) * 0.35, 'YXZ');
         o.scale.setScalar(Math.max(1e-4, s.k));
