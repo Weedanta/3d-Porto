@@ -79,9 +79,13 @@ export const viewIcons = {
 
 /** Captain's log, camera, and the sky button (shows the time of day it skips to). */
 export const logIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v17H7.5A2.5 2.5 0 0 0 5 21.5z" fill="#b8482f" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M5 21.5A2.5 2.5 0 0 1 7.5 19H19v3H7.5" fill="#fff8ea" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M12 6l1.3 2.9 3 .3-2.3 2 .7 3-2.7-1.6-2.7 1.6.7-3-2.3-2 3-.3z" fill="#ffd23f"/></svg>`;
+export const mapIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M9 4v14M15 6v14" stroke="#17394a" stroke-width="2"/><path d="M5 12l2-1 2 2" stroke="#d8432f" stroke-width="1.6" fill="none"/></svg>`;
+export const menuIcon = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#17394a" stroke-width="2.8" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg>`;
 const corners = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" fill="none" stroke="#17394a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 export const fullIcon = corners('M4 9V5h5M15 5h5v4M20 15v4h-5M9 19H4v-4');
 export const shrinkIcon = corners('M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5');
+/** Four arrows (steer). */
+export const steerIcon = corners('M12 3v18M3 12h18M9.5 5.5 12 3l2.5 2.5M9.5 18.5 12 21l2.5-2.5M5.5 9.5 3 12l2.5 2.5M18.5 9.5 21 12l-2.5 2.5');
 export const photoIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.8" fill="#3cc6bf" stroke="#17394a" stroke-width="2"/></svg>`;
 const rays = '<path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8" stroke="#17394a" stroke-width="2" stroke-linecap="round"/>';
 const lowSun = (c: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16a7 7 0 0 1 14 0z" fill="${c}" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M2 16h20M5 20h14M12 3.5v3M4.2 7.2l2 2M19.8 7.2l-2 2" stroke="#17394a" stroke-width="2" stroke-linecap="round"/></svg>`;
@@ -94,7 +98,14 @@ export const skyIcons = {
 
 /** Cannon with its ball (fire button). */
 export const cannonIcon = svg(
-  `<path d="M3.5 14.5 15 6.2l3.6 5L7 17.8z" fill="currentColor"/><circle cx="8" cy="17" r="4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="20.3" cy="5" r="2" fill="currentColor"/>`,
+  // `--ic-gap` is the colour behind the icon: it cuts the wheel and the barrel's bands out of the gun.
+  `<g transform="translate(.4 1.2) rotate(-24 10 11)" fill="currentColor">
+     <circle cx=".9" cy="10.7" r="1.3"/><path d="M4.6 6.6C2.6 6.8 1.3 8.6 1.3 10.7s1.3 3.9 3.3 4.1l12.2-1v.9h2.6V6.7h-2.6v.9z"/>
+     <path d="M7.4 6v9.2M13.2 6.6v8.2" stroke="var(--ic-gap, #fff8ea)" stroke-width="1"/>
+     <path d="M21.3 10.7h2.2M20.9 7.6l1.7-1.3M20.9 13.8l1.7 1.3" stroke="#ffd23f" stroke-width="1.6" stroke-linecap="round"/>
+   </g>
+   <circle cx="9.6" cy="17.7" r="5.4" fill="var(--ic-gap, #fff8ea)"/><circle cx="9.6" cy="17.7" r="3.8" fill="none" stroke="currentColor" stroke-width="1.7"/>
+   <path d="M9.6 14.2v7M6.1 17.7h7M7.1 15.2l5 5M12.1 15.2l-5 5" stroke="currentColor" stroke-width=".95"/><circle cx="9.6" cy="17.7" r="1.25" fill="currentColor"/>`,
 );
 
 /** Draws the checkered flag on a 2D canvas (for 3D sprite labels), top-left at (x, y), height h. */
