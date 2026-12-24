@@ -214,35 +214,22 @@ export function createRaceCourse(id: RaceId, RACE: Gate[]) {
 
 /** Chevron floating over the boat, pointing at where to go. */
 export function createArrow() {
-  // A brass compass needle: bevelled to a ridge, half of it red enamel, on a dark bronze back plate.
-  const needle = (grow: number, ridge: number, paint: (left: boolean, tail: boolean) => string) => {
-    const tip = [0, 0, 1.45 + grow * 1.7];
-    const right = [-0.82 - grow, 0, -0.75 - grow];
-    const notch = [0, 0, -0.28 - grow * 0.6];
-    const left = [0.82 + grow, 0, -0.75 - grow];
-    const pos: number[] = [];
-    const col: number[] = [];
-    const c = new Color();
-    for (const side of [1, -1]) {
-      const top = [0, ridge * side, 0.12];
-      const faces: [number[], number[], boolean, boolean][] = [[left, tip, true, false], [tip, right, false, false], [right, notch, false, true], [notch, left, true, true]];
-      for (const [p, q, isLeft, tail] of faces) {
-        pos.push(...(side > 0 ? p : q), ...(side > 0 ? q : p), ...top);
-        c.set(paint(isLeft, tail));
-        for (let i = 0; i < 3; i++) col.push(c.r, c.g, c.b);
-      }
-    }
-    const geo = new BufferGeometry();
-    geo.setAttribute('position', new Float32BufferAttribute(pos, 3));
-    geo.setAttribute('color', new Float32BufferAttribute(col, 3));
-    geo.computeVertexNormals();
-    return geo;
-  };
+  const s = new Shape();
+  s.moveTo(0, 1.3);
+  s.lineTo(1, -0.6);
+  s.lineTo(0, -0.05);
+  s.lineTo(-1, -0.6);
+  s.closePath();
+  const geo = new ShapeGeometry(s);
+  geo.rotateX(Math.PI / 2); // lies flat, tip towards +z
   const group = new Group();
-  const mat = new MeshLambertMaterial({ vertexColors: true, side: DoubleSide, emissive: '#5a3c12', emissiveIntensity: 0.55 }); // still readable at night
-  const plate = new Mesh(needle(0.13, 0.1, () => '#4a2c12'), mat);
-  const body = new Mesh(needle(0, 0.3, (left, tail) => (tail ? '#a8752c' : left ? '#f2c65c' : '#c23a22')), mat);
-  group.add(plate, body);
+  const outline = new Mesh(geo, new MeshBasicMaterial({ color: '#17394a', transparent: true, opacity: 0.7, depthWrite: false, side: DoubleSide, forceSinglePass: true }));
+  outline.scale.setScalar(1.25);
+  outline.position.y = -0.02;
+  const fill = new Mesh(geo, new MeshBasicMaterial({ color: '#ffd23f', transparent: true, depthWrite: false, side: DoubleSide, forceSinglePass: true }));
+  group.add(outline, fill);
+  outline.renderOrder = 3;
+  fill.renderOrder = 4;
   group.visible = false;
   return {
     group,
