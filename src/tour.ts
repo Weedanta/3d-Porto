@@ -4,6 +4,8 @@
  * Using that button (its key, or a click/tap on it) ticks the prompt off with a "Nice!" and the next one pops in;
  * otherwise it moves on by itself after a few seconds. Prompts wait while the map or a panel is open. Esc stops them.
  */
+import { anchorIcon, boltIcon, cannonIcon, flagIcon, fullIcon, logIcon, mapIcon, menuIcon, steerIcon, viewIcons } from './icons';
+
 interface Hint {
   /** Element to point at; none = above the ship, bottom centre. */
   sel?: string;
@@ -23,26 +25,26 @@ const DESK: Hint[] = [
   { keys: ['W', 'A', 'S', 'D'], title: 'Sail!', text: 'Steer your ship around the islands.', codes: DRIVE },
   { keys: ['F'], title: 'Fire!', text: 'Your ship has cannons. The red barrels had it coming.', codes: ['KeyF'] },
   { sel: '#btn-map', keys: ['M'], title: 'Map', text: 'See the whole sea and jump to any island.', codes: ['KeyM'] },
-  { sel: '#btn-menu', icon: '☰', title: 'Menu', text: "Captain's log, views, time of day and photo mode." }, // small screens only
+  { sel: '#btn-menu', icon: menuIcon, title: 'Menu', text: "Captain's log, views, time of day and photo mode." }, // small screens only
   { sel: '#btn-view', keys: ['V'], title: 'Change view', text: 'Follow the ship, look north or see it all from above.', codes: ['KeyV'] },
   { sel: '#btn-sound', icon: '♪', title: 'Music', text: 'Click to turn it on or off.' },
   { keys: ['Shift'], title: 'Full speed!', text: 'Hold it while sailing to go faster.', codes: ['ShiftLeft', 'ShiftRight'] },
   { sel: '#btn-log', keys: ['L'], title: "Captain's log", text: 'Hints for everything hidden out here.', codes: ['KeyL'] },
   { sel: '#nameplate', keys: ['E'], title: 'Treasures', text: 'Sail to a glowing buoy and press E to open it.', codes: ['KeyE'] },
-  { sel: '#mission', icon: '➤', title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
+  { sel: '#mission', icon: flagIcon, title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
 ];
 
 const TOUCH: Hint[] = [
-  { sel: '.joy-base', icon: '✥', title: 'Sail!', text: 'Drag here to steer.' },
-  { sel: '#btn-boost', icon: '⚡', title: 'Full speed!', text: 'Hold to go faster.' },
-  { sel: '#btn-fire', icon: '💥', title: 'Fire!', text: 'Your ship has cannons. Aim at the red barrels.' },
-  { sel: '#btn-full', icon: '⛶', title: 'Full screen', text: 'Tap to sail sideways on the whole screen.' },
-  { sel: '#minimap', icon: '🗺', title: 'Map', text: 'Tap to see the whole sea.' },
-  { sel: '#btn-menu', icon: '☰', title: 'Menu', text: "Captain's log, views, time of day and photo mode." }, // small screens only
-  { sel: '#btn-view', icon: '👁', title: 'Change view', text: 'Follow the ship or see it from above.' },
-  { sel: '#btn-log', icon: '★', title: "Captain's log", text: 'Hints for everything hidden out here.' },
-  { sel: '#btn-action', icon: '⚓', title: 'Open', text: 'Near a buoy? Tap to open it.' },
-  { sel: '#mission', icon: '➤', title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
+  { sel: '.joy-base', icon: steerIcon, title: 'Sail!', text: 'Drag here to steer.' },
+  { sel: '#btn-boost', icon: boltIcon, title: 'Full speed!', text: 'Hold to go faster.' },
+  { sel: '#btn-fire', icon: cannonIcon, title: 'Fire!', text: 'Your ship has cannons. Aim at the red barrels.' },
+  { sel: '#btn-full', icon: fullIcon, title: 'Full screen', text: 'Tap to sail sideways on the whole screen.' },
+  { sel: '#minimap', icon: mapIcon, title: 'Map', text: 'Tap to see the whole sea.' },
+  { sel: '#btn-menu', icon: menuIcon, title: 'Menu', text: "Captain's log, views, time of day and photo mode." }, // small screens only
+  { sel: '#btn-view', icon: viewIcons.chase, title: 'Change view', text: 'Follow the ship or see it from above.' },
+  { sel: '#btn-log', icon: logIcon, title: "Captain's log", text: 'Hints for everything hidden out here.' },
+  { sel: '#btn-action', icon: anchorIcon, title: 'Open', text: 'Near a buoy? Tap to open it.' },
+  { sel: '#mission', icon: flagIcon, title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
 ];
 
 const STAY = 6; // seconds a prompt waits before moving on by itself
@@ -113,7 +115,8 @@ export function runHints(touch: boolean): Promise<void> {
         height: `${r.height + pad * 2}px`,
         borderRadius: getComputedStyle(target).borderRadius.includes('50%') ? '50%' : '18px',
       });
-      const below = r.bottom + 18 + th < vh;
+      // Above the buttons in the lower half, or the sticker would cover the ones next to it.
+      const below = r.top < vh / 2 && r.bottom + 18 + th < vh;
       const x = Math.min(vw - tw - 10, Math.max(10, r.left + r.width / 2 - tw / 2));
       tag.style.left = `${x}px`;
       tag.style.top = `${below ? r.bottom + 18 : r.top - 18 - th}px`;

@@ -53,9 +53,9 @@ export class Input {
       'beforeend',
       `<div id="joy-zone" aria-hidden="true"><div class="joy-base"><div class="joy-knob"></div></div></div>
        <div id="touch-buttons">
-         <button id="btn-fire" class="touch-btn" aria-label="Fire the cannons">${cannonIcon}<small>Fire</small></button>
-         <button id="btn-action" class="touch-btn" aria-label="Interact">${anchorIcon}<small>Open</small></button>
-         <button id="btn-boost" class="touch-btn" aria-label="Boost">${boltIcon}<small>Boost</small></button>
+         <button id="btn-fire" class="touch-btn" aria-label="Fire the cannons">${cannonIcon}</button>
+         <button id="btn-action" class="touch-btn" aria-label="Interact">${anchorIcon}</button>
+         <button id="btn-boost" class="touch-btn" aria-label="Boost">${boltIcon}</button>
        </div>
        <button id="btn-reset" class="touch-btn small" aria-label="Reset boat">${resetIcon}</button>`,
     );

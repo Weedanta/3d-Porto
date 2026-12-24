@@ -100,6 +100,7 @@
       @keyframes logo-in { from { opacity: 0; transform: translateX(-50%) translateY(-24px) scale(.85); } }
       @keyframes bob { 50% { transform: translateX(-50%) translateY(6px) rotate(-.6deg); } }
       @media (max-height: 520px) { #boot-logo { width: min(380px, 60vw); top: 3vh; } }
+      @media (max-height: 480px) and (orientation: landscape) { #boot-logo { width: 37vw; left: 21vw; top: 16vh; } } /* beside the ship, not over it */
 
       /* HUD (hidden until sailing) */
       #hud { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
@@ -124,9 +125,9 @@
         right: max(22px, env(safe-area-inset-right)); bottom: max(28px, env(safe-area-inset-bottom)); }
       .touch-btn { width: 68px; height: 68px; border-radius: 50%; border: 2px solid rgba(244, 251, 246, .6); background: rgba(16, 60, 78, .45);
         color: var(--foam); font-size: 26px; touch-action: none; backdrop-filter: blur(4px); }
-      .touch-btn small { display: block; margin-top: 1px; font: 800 10.5px/1 system-ui; letter-spacing: .02em; }
-      #btn-fire { background: rgba(190, 58, 38, .72); }
-      html.target-near #btn-fire { background: #e0492f; border-color: #ffd23f; animation: pulse 1s ease-in-out infinite; }
+      #btn-fire { background: rgba(190, 58, 38, .72); --ic-gap: #a83a2a; }
+      .touch-btn#btn-fire .ic { width: 38px; height: 38px; }
+      html.target-near #btn-fire { background: #e0492f; --ic-gap: #e0492f; border-color: #ffd23f; animation: pulse 1s ease-in-out infinite; }
       #touch-buttons .touch-btn.pressed, .touch-btn.pressed { background: rgba(242, 161, 58, .8); }
       html.touch-ui #btn-reset { display: block; position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 204px);
         width: 44px; height: 44px; font-size: 20px; }
@@ -184,7 +185,6 @@
         .icon-btn { width: 40px; height: 40px; border-radius: 12px; }
         /* Under the menu button, on the same line as the middle of the minimap */
         html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 162px); right: calc(max(14px, env(safe-area-inset-right)) + 28px); width: 40px; height: 40px; }
-        html #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); }
       }
       /* Small screens: the buttons fold into one menu button that opens a labelled list. */
       .corner-btns, #btn-menu, #btn-full { display: none; }
@@ -196,9 +196,9 @@
         #btn-menu { display: grid; }
         #btn-menu path { transition: transform .2s, opacity .15s; transform-origin: 12px 12px; }
         #corner.open #btn-menu { background: #ffd23f; }
-        #corner.open #btn-menu path:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+        #corner.open #btn-menu path:nth-child(1) { transform: rotate(45deg) translateY(6px); }
         #corner.open #btn-menu path:nth-child(2) { opacity: 0; }
-        #corner.open #btn-menu path:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
+        #corner.open #btn-menu path:nth-child(3) { transform: rotate(-45deg) translateY(-6px); }
         #topbar { position: absolute; top: calc(100% + 14px); right: 0; grid-template-columns: max-content; justify-items: stretch; gap: 2px; padding: 6px; border-radius: 20px;
           background: #fff8ea; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a, 0 12px 26px rgba(0, 0, 0, .25);
           visibility: hidden; opacity: 0; transform: translateY(-8px) scale(.94); transform-origin: calc(100% - 48px) 0; transition: transform .18s cubic-bezier(.3, 1.4, .5, 1), opacity .14s, visibility 0s .18s; }
@@ -439,6 +439,41 @@
         .touch-btn { width: 60px; height: 60px; }
         #postcard img { max-height: 62dvh; }
       }
+      /* Messages on small screens: each has its own row, so none covers another, the cards or the buttons. */
+      @media (max-width: 640px) {
+        #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); left: max(14px, env(safe-area-inset-left)); transform: none; gap: 9px; white-space: nowrap; }
+        #hud:has(#race:not([hidden])) #mission { display: none; } /* the clock takes its place while racing */
+        #toast { top: calc(max(14px, env(safe-area-inset-top)) + 208px); width: max-content; max-width: calc(100vw - 28px); }
+        #hud:has(#found:not([hidden])) #toast { top: calc(max(14px, env(safe-area-inset-top)) + 238px); }
+        #hud:has(#panel:not([hidden])) #toast { top: calc(max(14px, env(safe-area-inset-top)) + 138px); max-width: calc(100vw - 120px); }
+      }
+      @media (max-width: 640px) { #race span:nth-of-type(3) { display: none; } } /* no room for the best time */
+      @media (max-width: 350px) { #race { font-size: 11px; padding: 8px 12px; } #race b { font-size: 16px; } #mission > svg { display: none; } #mission b { font-size: 13px; } #mission small { font-size: 11.5px; } }
+      @media (max-height: 480px) and (min-width: 641px), (max-height: 480px) and (orientation: landscape) {
+        #race { top: max(14px, env(safe-area-inset-top)); left: calc(50% + 14px); transform: translateX(-50%); }
+        #hud:has(#race:not([hidden])) #mission { display: flex; }
+        #toast { left: calc(50% + 35px); top: 64px; width: max-content; max-width: calc(100vw - 400px); }
+        #hud:has(#panel:not([hidden])) #toast { left: calc((100vw - 436px) / 2); top: 162px; max-width: min(270px, calc(100vw - 460px)); }
+        html.touch-ui #found { left: calc(50% + 35px); top: 128px; max-width: calc(100vw - 400px); }
+        html.touch-ui #hud:has(#panel:not([hidden])) #found { left: calc((100vw - 436px) / 2); top: 162px; max-width: min(270px, calc(100vw - 460px)); }
+        #prompt { bottom: 12px; }
+        /* The sea chart: the sea on the left, what it says on the right */
+        .map-card { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 20px; width: min(660px, 94vw); padding: 14px 16px 14px 20px; }
+        .map-head { grid-area: 1 / 2; }
+        .map-sea { grid-area: 1 / 1 / 3 / 2; width: calc(100dvh - 52px); max-width: 52vw; min-width: 0; }
+        .map-hint { grid-area: 2 / 2; align-self: start; flex-wrap: wrap; height: auto; margin-top: 6px; padding: 12px; }
+        .map-hint .mh-text small { -webkit-line-clamp: 4; }
+        .map-hint .mh-go { width: 100%; }
+        .map-zone { padding: 2px 6px; font-size: 9.5px; border-width: 1.5px; }
+        .map-compass { width: 44px; height: 44px; left: -8px; bottom: -6px; }
+      }
+      @media (max-width: 640px), (max-height: 480px) { #hud:has(#panel:not([hidden])):has(#toast:not([hidden])) #found { visibility: hidden; } } /* one at a time beside a panel */
+      #prompt { white-space: nowrap; }
+      @media (max-height: 480px) and (max-width: 720px) and (orientation: landscape) { #race { gap: 8px; padding: 7px 12px; font-size: 11.5px; } #race b { font-size: 16px; } #race span:nth-of-type(3) { display: none; } }
+      @media (max-width: 350px) { html.touch-ui #prompt { bottom: 236px; } }
+      .pc-actions .btn.primary { background: #ffd23f; color: #17394a; }
+      #prompt.teach { transition: opacity .2s; }
+      body:has(.hint-tag:not(.out, .away)) #prompt.teach { opacity: 0; } /* the first-visit stickers explain it themselves */
       @media (prefers-reduced-motion: reduce) { #found.show, .fd-star, #postcard img, #ph-flash.go { animation: none; } #topbar, #btn-menu path { transition: none; } }
 
       @keyframes pop-in { from { opacity: 0; transform: translateY(12px) scale(.95); } }
@@ -465,7 +500,8 @@
       .hint-badge kbd { display: grid; place-items: center; min-width: 40px; height: 40px; padding: 0 6px; border-radius: 10px; background: #ffd23f; color: #17394a;
         border: 3px solid #17394a; box-shadow: 0 4px 0 #17394a; font: 900 20px system-ui; }
       .hint-badge kbd.wide { font-size: 14px; padding: 0 10px; }
-      .hint-badge .hint-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: #ffd23f; border: 3px solid #17394a; box-shadow: 0 4px 0 #17394a; font: 900 21px system-ui; }
+      .hint-badge .hint-icon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: #ffd23f; border: 3px solid #17394a; box-shadow: 0 4px 0 #17394a; font: 900 21px system-ui; --ic-gap: #ffd23f; }
+      .hint-icon svg { width: 27px; height: 27px; }
       .hint-words { display: grid; gap: 2px; min-width: 0; }
       .hint-words b { font: 900 19px/1.1 system-ui; letter-spacing: .01em; }
       .hint-words span { font: 600 13.5px/1.35 system-ui; color: #2a5566; }
