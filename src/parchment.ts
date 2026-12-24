@@ -46,7 +46,7 @@ function noise(cells: number, rand: () => number, out: Float32Array, weight: num
   }
 }
 
-/** Two transparent brown tiles: soft blotches (drawn large) and fine grain with fibres (drawn 1:1). */
+/** Two transparent grey tiles: soft blotches (drawn large) and fine grain with fibres (drawn 1:1). */
 function makeTiles() {
   const rand = rng(77);
   const tile = (alpha: (i: number) => number, light: boolean) => {
@@ -57,7 +57,7 @@ function makeTiles() {
     for (let i = 0; i < TILE * TILE; i++) {
       const a = alpha(i);
       const up = light && a < 0; // lighter flecks as well as darker ones
-      img.data.set(up ? [255, 246, 218, -a * 255] : [104, 62, 22, a * 255], i * 4);
+      img.data.set(up ? [255, 255, 255, -a * 255] : [112, 104, 90, a * 75], i * 4);
     }
     g.putImageData(img, 0, 0);
     return { canvas: c, g };
@@ -75,7 +75,7 @@ function makeTiles() {
   for (let i = 0; i < 90; i++) {
     const [x, y, a] = [rand() * TILE, rand() * TILE, rand() * 6.28];
     const l = 3 + rand() * 8;
-    grain.g.strokeStyle = rand() < 0.55 ? `rgba(92,54,20,${0.1 + rand() * 0.16})` : 'rgba(255,248,226,.3)';
+    grain.g.strokeStyle = rand() < 0.55 ? `rgba(96,88,74,${0.06 + rand() * 0.1})` : 'rgba(255,255,255,.4)';
     grain.g.lineWidth = 0.6;
     grain.g.beginPath();
     grain.g.moveTo(x, y);
@@ -133,7 +133,7 @@ function outline(w: number, h: number, sides: ((s: number) => number)[], corners
 
 const hash = (s: string) => [...s].reduce((a, c) => Math.imul(a ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0;
 
-/** Paints one torn sheet of w x h. `k` below 1 makes a scrap: finer tears, a tighter burnt rim, no folds or stains. */
+/** Paints one torn sheet of w x h. `k` below 1 makes a scrap: finer tears, a tighter worn rim, no folds or stains. */
 function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: string, ratio: number, k = 1) {
   tiles ??= makeTiles();
   const rand = rng(hash(seed));
@@ -147,20 +147,20 @@ function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: str
   g.shadowColor = 'rgba(12, 22, 34, .5)';
   g.shadowBlur = (k < 1 ? 9 : 20) * ratio;
   g.shadowOffsetY = (k < 1 ? 3 : 7) * ratio;
-  g.fillStyle = '#f3e4bf';
+  g.fillStyle = '#ffffff';
   g.fill(torn);
   g.restore();
 
   g.save();
   g.clip(torn);
   g.lineWidth = 1.4;
-  g.strokeStyle = 'rgba(96, 58, 20, .55)';
+  g.strokeStyle = 'rgba(84, 74, 58, .6)';
   g.stroke(torn);
   g.clip(face);
   const base = g.createLinearGradient(0, 0, w, h);
-  base.addColorStop(0, '#ecd8a8');
-  base.addColorStop(0.5, '#e8d09b');
-  base.addColorStop(1, '#dfc388');
+  base.addColorStop(0, '#ffffff');
+  base.addColorStop(0.5, '#fdfcf9');
+  base.addColorStop(1, '#f8f6f0');
   g.fillStyle = base;
   g.fillRect(0, 0, w, h);
 
@@ -178,10 +178,10 @@ function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: str
     folds(g, w, h, rand);
   }
 
-  // Handled for centuries: browned towards the edge, nearly burnt at the rim
+  // Handled for years: a little grey towards the edge, so the sheet stays white where the words are
   for (const [width, alpha] of [[84, 0.05], [58, 0.06], [36, 0.08], [20, 0.11], [10, 0.16], [4, 0.24]]) {
     g.lineWidth = width * (k < 1 ? k * 0.9 : 1);
-    g.strokeStyle = `rgba(112, 62, 16, ${alpha})`;
+    g.strokeStyle = `rgba(122, 108, 84, ${alpha * 0.5})`;
     g.stroke(face);
   }
   g.restore();
@@ -193,10 +193,10 @@ function stains(g: CanvasRenderingContext2D, w: number, h: number, rand: () => n
     const r = 34 + rand() * 60;
     const [x, y] = [rand() < 0.5 ? rand() * 40 : w - rand() * 40, rand() * h];
     const s = g.createRadialGradient(x, y, r * 0.2, x, y, r);
-    s.addColorStop(0, 'rgba(120, 72, 24, .05)');
-    s.addColorStop(0.86, 'rgba(120, 72, 24, .1)');
-    s.addColorStop(0.95, 'rgba(110, 62, 18, .2)');
-    s.addColorStop(1, 'rgba(110, 62, 18, 0)');
+    s.addColorStop(0, 'rgba(120, 108, 86, .02)');
+    s.addColorStop(0.86, 'rgba(120, 108, 86, .035)');
+    s.addColorStop(0.95, 'rgba(120, 104, 78, .09)');
+    s.addColorStop(1, 'rgba(120, 104, 78, 0)');
     g.fillStyle = s;
     g.fillRect(x - r, y - r, r * 2, r * 2);
   }
@@ -204,7 +204,7 @@ function stains(g: CanvasRenderingContext2D, w: number, h: number, rand: () => n
   for (let i = 0; i < 5; i++) {
     const a = rand() * 6.28;
     g.lineWidth = 0.8 + rand() * 2.2;
-    g.strokeStyle = `rgba(112, 60, 18, ${0.05 + rand() * 0.07})`;
+    g.strokeStyle = `rgba(120, 100, 72, ${0.025 + rand() * 0.035})`;
     g.beginPath();
     g.arc(x + rand() * 1.5, y + rand() * 1.5, r + rand() * 1.5, a, a + 2.5 + rand() * 3);
     g.stroke();
@@ -217,15 +217,15 @@ function folds(g: CanvasRenderingContext2D, w: number, h: number, rand: () => nu
     const upright = x0 === x1 || Math.abs(x1 - x0) < Math.abs(y1 - y0);
     const at = upright ? (x0 + x1) / 2 : (y0 + y1) / 2;
     const s = upright ? g.createLinearGradient(at - 20, 0, at + 20, 0) : g.createLinearGradient(0, at - 20, 0, at + 20);
-    s.addColorStop(0, 'rgba(96, 56, 18, 0)');
-    s.addColorStop(0.49, 'rgba(96, 56, 18, .13)');
-    s.addColorStop(0.51, 'rgba(255, 248, 222, .3)');
-    s.addColorStop(1, 'rgba(255, 248, 222, 0)');
+    s.addColorStop(0, 'rgba(90, 82, 68, 0)');
+    s.addColorStop(0.49, 'rgba(90, 82, 68, .1)');
+    s.addColorStop(0.51, 'rgba(255, 255, 255, .6)');
+    s.addColorStop(1, 'rgba(255, 255, 255, 0)');
     g.fillStyle = s;
     if (upright) g.fillRect(at - 20, 0, 40, h);
     else g.fillRect(0, at - 20, w, 40);
     g.lineWidth = 0.8;
-    g.strokeStyle = 'rgba(255, 249, 228, .4)';
+    g.strokeStyle = 'rgba(150, 142, 126, .3)';
     g.setLineDash([26, 3, 9, 5, 40, 2]);
     g.beginPath();
     g.moveTo(x0, y0);
