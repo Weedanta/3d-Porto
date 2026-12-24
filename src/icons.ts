@@ -79,6 +79,9 @@ export const viewIcons = {
 
 /** Captain's log, camera, and the sky button (shows the time of day it skips to). */
 export const logIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v17H7.5A2.5 2.5 0 0 0 5 21.5z" fill="#b8482f" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M5 21.5A2.5 2.5 0 0 1 7.5 19H19v3H7.5" fill="#fff8ea" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M12 6l1.3 2.9 3 .3-2.3 2 .7 3-2.7-1.6-2.7 1.6.7-3-2.3-2 3-.3z" fill="#ffd23f"/></svg>`;
+const corners = (d: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}" fill="none" stroke="#17394a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+export const fullIcon = corners('M4 9V5h5M15 5h5v4M20 15v4h-5M9 19H4v-4');
+export const shrinkIcon = corners('M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5');
 export const photoIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.8" fill="#3cc6bf" stroke="#17394a" stroke-width="2"/></svg>`;
 const rays = '<path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8" stroke="#17394a" stroke-width="2" stroke-linecap="round"/>';
 const lowSun = (c: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16a7 7 0 0 1 14 0z" fill="${c}" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M2 16h20M5 20h14M12 3.5v3M4.2 7.2l2 2M19.8 7.2l-2 2" stroke="#17394a" stroke-width="2" stroke-linecap="round"/></svg>`;

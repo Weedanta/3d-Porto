@@ -6,7 +6,7 @@ Classic site: [baguswedanta.com](https://baguswedanta.com)
 
 ## What's in it
 
-- **Sailing:** WASD or the arrow keys on a computer. On phones and tablets, a joystick and touch buttons. The game picks the controls from how you touch the screen, not from how wide it is.
+- **Sailing:** WASD or the arrow keys on a computer. On phones and tablets, a joystick and touch buttons. The game picks the controls from how you touch the screen, not from how wide it is. On small screens the other buttons fold into one menu, and a full screen button turns the game sideways (Android; iPhones do not let a page do that).
 - **Content buoys:** light buoys float around each island. Press `E`, or tap the anchor, to open a panel with the details. Links are shareable, so `/#projects/kawal` opens that project directly.
 - **Map and fast travel:** press `M` or click the minimap.
 - **Races:** a race office floats next to the Mini-games island. It has two courses: a short lap around the island and a longer tour through Banyuning. Best times are saved in the browser.
@@ -29,7 +29,7 @@ Parts that never move are merged by material after they are built, so the view f
 | --- | --- |
 | `index.html` with the boot screen and all HUD styles | ~10 KB |
 | Entry script | ~2 KB |
-| Game and Three.js | ~282 KB |
+| Game and Three.js | ~283 KB |
 | Baked textures and storm clouds (WebP, loaded in the background) | ~590 KB |
 
 ## Stack
@@ -106,6 +106,7 @@ src/layout.ts       content types, island map, marker and race layout
 src/ui.ts           panels, map, HUD
 src/input.ts        keyboard, joystick and touch buttons
 src/audio.ts        generative music and sound effects
+src/fullscreen.ts   full screen, turned sideways on phones
 src/icons.ts        hand-drawn SVG icons
 ```
 

@@ -4,7 +4,7 @@
  */
 import { chartSvg, compassSvg, isPlace, placeHint, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
 import { DISCOVERIES, type CaptainLog } from './discoveries';
-import { anchorIcon, closeIcon, downIcon, extIcon, flagIcon, logIcon } from './icons';
+import { anchorIcon, cannonIcon, closeIcon, downIcon, extIcon, flagIcon, fullIcon, logIcon } from './icons';
 import { skillInventory } from './skills';
 import { cleanName, fetchLeaderboard, leaderboardOnline, NAME_MAX, playerName, setPlayerName } from './leaderboard';
 import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type PlaceId, type RaceId, type ZoneId } from './layout';
@@ -133,10 +133,14 @@ export class UI {
            <svg viewBox="${-WORLD_RADIUS} ${-WORLD_RADIUS} ${WORLD_RADIUS * 2} ${WORLD_RADIUS * 2}" aria-hidden="true">${islandPaths()}</svg>
            <i class="mm-boat" aria-hidden="true"></i><span class="mm-n" aria-hidden="true">N</span>
          </button>
-         <nav id="topbar">
-           <button id="btn-map" class="icon-btn" type="button" aria-haspopup="dialog" title="Map (M)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M9 4v14M15 6v14" stroke="#17394a" stroke-width="2"/><path d="M5 12l2-1 2 2" stroke="#d8432f" stroke-width="1.6" fill="none"/></svg><kbd>M</kbd></button>
-           <button id="btn-log" class="icon-btn" type="button" aria-haspopup="dialog" title="Captain's log (L)">${logIcon}<i class="ib-count" aria-hidden="true"></i><kbd>L</kbd></button>
-           <a id="btn-classic" class="icon-btn" href="https://baguswedanta.com" rel="noopener" title="Classic site" aria-label="Classic site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10v18H5z" fill="#c98a4b" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#17394a"/><path d="M15 12h6m-3-3 3 3-3 3" stroke="#17394a" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+         <div class="corner-btns">
+           <button id="btn-menu" class="icon-btn" type="button" aria-expanded="false" aria-controls="topbar" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#17394a" stroke-width="2.8" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></button>
+           <button id="btn-full" class="icon-btn" type="button" aria-label="Full screen">${fullIcon}</button>
+         </div>
+         <nav id="topbar" aria-label="Game menu">
+           <button id="btn-map" class="icon-btn" type="button" aria-haspopup="dialog" title="Map (M)" data-label="Map"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M9 4v14M15 6v14" stroke="#17394a" stroke-width="2"/><path d="M5 12l2-1 2 2" stroke="#d8432f" stroke-width="1.6" fill="none"/></svg><kbd>M</kbd></button>
+           <button id="btn-log" class="icon-btn" type="button" aria-haspopup="dialog" title="Captain's log (L)" data-label="Captain's log">${logIcon}<i class="ib-count" aria-hidden="true"></i><kbd>L</kbd></button>
+           <a id="btn-classic" class="icon-btn" href="https://baguswedanta.com" rel="noopener" title="Classic site" aria-label="Classic site" data-label="Classic site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10v18H5z" fill="#c98a4b" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#17394a"/><path d="M15 12h6m-3-3 3 3-3 3" stroke="#17394a" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
          </nav>
        </div>
        <div id="found" role="status" hidden></div>
@@ -172,6 +176,7 @@ export class UI {
     this.map.addEventListener('click', (e) => e.target === this.map && this.toggleMap(false));
     hud.querySelector('#btn-map')!.addEventListener('click', () => this.toggleMap(!this.mapOpen));
     hud.querySelector('#minimap')!.addEventListener('click', () => this.toggleMap(true));
+    this.wireMenu(hud.querySelector('#corner')!);
     this.mmBoat = hud.querySelector('.mm-boat')!;
     this.found = hud.querySelector('#found')!;
     this.found.addEventListener('click', () => this.nextNote());
@@ -428,6 +433,23 @@ export class UI {
     this.opts.onMapToggle(open);
   }
 
+  /** Small screens: one button opens the list of the others. Those that only change the scene leave it open. */
+  private wireMenu(corner: HTMLElement) {
+    const btn = corner.querySelector<HTMLElement>('#btn-menu')!;
+    const set = (open: boolean) => {
+      corner.classList.toggle('open', open);
+      btn.setAttribute('aria-expanded', String(open));
+    };
+    btn.addEventListener('click', () => set(!corner.classList.contains('open')));
+    corner.addEventListener('click', (e) => (e.target as Element).closest('#minimap, #btn-map, #btn-log, #btn-photo, #btn-classic') && set(false));
+    addEventListener('pointerdown', (e) => !corner.contains(e.target as Node) && set(false), true);
+    addEventListener('keydown', (e) => {
+      if (e.code !== 'Escape' || !corner.classList.contains('open')) return;
+      set(false);
+      btn.focus();
+    });
+  }
+
   // ------------------------------------------------------------------ sea chart
 
   private hintKey = '';
@@ -557,12 +579,12 @@ export class UI {
   }
 
   /** Shows "E Open · Kawal" (or "⚓ Kawal" on touch) while the boat is near a marker. */
-  setPrompt(m: { key: string; title: string } | null) {
+  setPrompt(m: { key: string; title: string; fire?: boolean } | null) {
     const key = m?.key ?? '';
     if (key === this.promptKey) return;
     this.promptKey = key;
     this.prompt.hidden = !m;
-    document.documentElement.classList.toggle('near-marker', !!m);
-    if (m) this.prompt.innerHTML = `<kbd class="desk">E</kbd><span class="touch">${anchorIcon}</span> ${esc(m.title)}`;
+    document.documentElement.classList.toggle('near-marker', !!m && !m.fire);
+    if (m) this.prompt.innerHTML = `<kbd class="desk">${m.fire ? 'F' : 'E'}</kbd><span class="touch">${m.fire ? cannonIcon : anchorIcon}</span> ${esc(m.title)}`;
   }
 }

@@ -124,7 +124,10 @@
         right: max(22px, env(safe-area-inset-right)); bottom: max(28px, env(safe-area-inset-bottom)); }
       .touch-btn { width: 68px; height: 68px; border-radius: 50%; border: 2px solid rgba(244, 251, 246, .6); background: rgba(16, 60, 78, .45);
         color: var(--foam); font-size: 26px; touch-action: none; backdrop-filter: blur(4px); }
-      .touch-btn.pressed { background: rgba(242, 161, 58, .8); }
+      .touch-btn small { display: block; margin-top: 1px; font: 800 10.5px/1 system-ui; letter-spacing: .02em; }
+      #btn-fire { background: rgba(190, 58, 38, .72); }
+      html.target-near #btn-fire { background: #e0492f; border-color: #ffd23f; animation: pulse 1s ease-in-out infinite; }
+      #touch-buttons .touch-btn.pressed, .touch-btn.pressed { background: rgba(242, 161, 58, .8); }
       html.touch-ui #btn-reset { display: block; position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 204px);
         width: 44px; height: 44px; font-size: 20px; }
       #btn-fire { grid-column: 1; grid-row: 2; }
@@ -179,10 +182,35 @@
         #nameplate b { font-size: 15px; }
         #nameplate .avatar { width: 44px; height: 44px; }
         .icon-btn { width: 40px; height: 40px; border-radius: 12px; }
-        /* Two columns under the minimap, so they never reach the mission card on the left */
-        #topbar { grid-template-columns: repeat(2, 40px); gap: 8px; }
-        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 266px); }
+        /* Under the menu button, on the same line as the middle of the minimap */
+        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 162px); right: calc(max(14px, env(safe-area-inset-right)) + 28px); width: 40px; height: 40px; }
         html #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); }
+      }
+      /* Small screens: the buttons fold into one menu button that opens a labelled list. */
+      .corner-btns, #btn-menu, #btn-full { display: none; }
+      html.touch-ui .corner-btns { display: flex; gap: 8px; }
+      html.touch-ui #btn-full { display: grid; }
+      @media (max-width: 640px), (max-height: 480px) {
+        #corner.open { z-index: 3; }
+        .corner-btns { display: flex; gap: 8px; }
+        #btn-menu { display: grid; }
+        #btn-menu path { transition: transform .2s, opacity .15s; transform-origin: 12px 12px; }
+        #corner.open #btn-menu { background: #ffd23f; }
+        #corner.open #btn-menu path:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+        #corner.open #btn-menu path:nth-child(2) { opacity: 0; }
+        #corner.open #btn-menu path:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
+        #topbar { position: absolute; top: calc(100% + 14px); right: 0; grid-template-columns: max-content; justify-items: stretch; gap: 2px; padding: 6px; border-radius: 20px;
+          background: #fff8ea; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a, 0 12px 26px rgba(0, 0, 0, .25);
+          visibility: hidden; opacity: 0; transform: translateY(-8px) scale(.94); transform-origin: calc(100% - 48px) 0; transition: transform .18s cubic-bezier(.3, 1.4, .5, 1), opacity .14s, visibility 0s .18s; }
+        #corner.open #topbar { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+        #topbar .icon-btn { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 172px; height: 46px; padding: 0 12px; border: 0; border-radius: 13px; background: none; box-shadow: none; transform: none; color: #17394a; text-decoration: none; }
+        #topbar .icon-btn:hover, #topbar .icon-btn:active, #topbar .icon-btn:focus-visible { background: #f3e6c4; }
+        #topbar .icon-btn svg { flex: none; }
+        #topbar .icon-btn::after { content: attr(data-label); order: 1; font: 700 14.5px system-ui; white-space: nowrap; }
+        #topbar .icon-btn kbd, #topbar .ib-count:not([hidden]) { position: static; order: 2; margin-left: auto; }
+      }
+      @media (max-height: 480px) { /* sideways phones: two columns, left of the minimap */
+        #topbar { top: 56px; right: 102px; grid-template-columns: repeat(2, max-content); transform-origin: 90% 0; }
       }
       html.touch-ui .hint { top: calc(max(14px, env(safe-area-inset-top)) + 150px); }
       /* Portrait phones: the button column fills the right, so the hint sits above the joystick */
@@ -194,6 +222,7 @@
       #prompt .touch, html.touch-ui #prompt .desk { display: none; }
       html.touch-ui #prompt .touch { display: inline; }
       html.near-marker #btn-action { background: rgba(242, 161, 58, .9); animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(255, 210, 63, .5); } }
       @keyframes pop { from { transform: translateX(-50%) scale(.6); opacity: 0; } }
 
       /* Content panel: side sheet on desktop, bottom sheet on phones */
@@ -402,16 +431,15 @@
       #ph-flash.go { animation: ph-flash .45s ease-out; }
       @keyframes ph-flash { from { opacity: .95; } }
       @media (max-height: 480px) {
-        html.touch-ui #topbar { grid-template-columns: repeat(6, 40px); }
-        html.touch-ui #corner { grid-template-columns: auto auto; align-items: start; }
-        html.touch-ui #corner #topbar { order: -1; }
-        html.touch-ui #minimap { width: 92px; height: 92px; }
-        html.touch-ui .icon-btn { width: 40px; height: 40px; }
+        #corner { grid-template-columns: auto auto; align-items: start; }
+        .corner-btns { order: -1; }
+        #minimap { width: 92px; height: 92px; }
+        .icon-btn { width: 40px; height: 40px; }
         html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 54px); right: calc(max(14px, env(safe-area-inset-right)) + 104px); width: 40px; height: 40px; }
         .touch-btn { width: 60px; height: 60px; }
         #postcard img { max-height: 62dvh; }
       }
-      @media (prefers-reduced-motion: reduce) { #found.show, .fd-star, #postcard img, #ph-flash.go { animation: none; } }
+      @media (prefers-reduced-motion: reduce) { #found.show, .fd-star, #postcard img, #ph-flash.go { animation: none; } #topbar, #btn-menu path { transition: none; } }
 
       @keyframes pop-in { from { opacity: 0; transform: translateY(12px) scale(.95); } }
       #mission[hidden] { display: none; }
