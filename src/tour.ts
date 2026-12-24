@@ -22,9 +22,11 @@ const DRIVE = ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLef
 const DESK: Hint[] = [
   { keys: ['W', 'A', 'S', 'D'], title: 'Sail!', text: 'Steer your ship around the islands.', codes: DRIVE },
   { sel: '#btn-map', keys: ['M'], title: 'Map', text: 'See the whole sea and jump to any island.', codes: ['KeyM'] },
-  { sel: '#btn-view', keys: ['V'], title: 'Change view', text: 'Behind the ship or straight from above.', codes: ['KeyV'] },
+  { sel: '#btn-view', keys: ['V'], title: 'Change view', text: 'Follow the ship, look north or see it all from above.', codes: ['KeyV'] },
   { sel: '#btn-sound', icon: '♪', title: 'Music', text: 'Click to turn it on or off.' },
   { keys: ['Shift'], title: 'Full speed!', text: 'Hold it while sailing to go faster.', codes: ['ShiftLeft', 'ShiftRight'] },
+  { keys: ['F'], title: 'Fire!', text: 'Your ship has cannons. The red barrels had it coming.', codes: ['KeyF'] },
+  { sel: '#btn-log', keys: ['L'], title: "Captain's log", text: 'Hints for everything hidden out here.', codes: ['KeyL'] },
   { sel: '#nameplate', keys: ['E'], title: 'Treasures', text: 'Sail to a glowing buoy and press E to open it.', codes: ['KeyE'] },
   { sel: '#mission', icon: '➤', title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
 ];
@@ -33,7 +35,9 @@ const TOUCH: Hint[] = [
   { sel: '.joy-base', icon: '✥', title: 'Sail!', text: 'Drag here to steer.' },
   { sel: '#btn-boost', icon: '⚡', title: 'Full speed!', text: 'Hold to go faster.' },
   { sel: '#minimap', icon: '🗺', title: 'Map', text: 'Tap to see the whole sea.' },
-  { sel: '#btn-view', icon: '👁', title: 'Change view', text: 'Behind the ship or from above.' },
+  { sel: '#btn-view', icon: '👁', title: 'Change view', text: 'Follow the ship or see it from above.' },
+  { sel: '#btn-fire', icon: '💥', title: 'Fire!', text: 'Your ship has cannons. Aim at the red barrels.' },
+  { sel: '#btn-log', icon: '★', title: "Captain's log", text: 'Hints for everything hidden out here.' },
   { sel: '#btn-action', icon: '⚓', title: 'Open', text: 'Near a buoy? Tap to open it.' },
   { sel: '#mission', icon: '➤', title: 'First stop', text: 'Follow the yellow arrow to my profile.' },
 ];

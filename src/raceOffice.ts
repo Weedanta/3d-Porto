@@ -7,19 +7,23 @@
 import {
   BoxGeometry,
   CanvasTexture,
+  Color,
   CylinderGeometry,
   DoubleSide,
   ExtrudeGeometry,
   Group,
+  InstancedMesh,
   type Material,
   Mesh,
   MeshLambertMaterial,
+  Object3D,
   Shape,
   ShapeGeometry,
   SRGBColorSpace,
 } from 'three';
 import type { WaveSample } from './water';
-import { texturize } from './world';
+import { mergeStatic } from './merge';
+import { SMALL_SHADOWS, texturize } from './world';
 
 type Sea = (x: number, z: number) => WaveSample;
 
@@ -164,22 +168,32 @@ export function createRaceOffice() {
   g.add(board.mesh);
 
   // Bunting across the top: a sagging string with little triangle flags that sway.
-  const flags: Mesh[] = [];
-  const colors = ['#d8432f', '#ffd23f', '#3cc6bf', '#fff8ea'].map((c) => new MeshLambertMaterial({ color: c, side: DoubleSide }));
+  const colors = ['#d8432f', '#ffd23f', '#3cc6bf', '#fff8ea'].map((c) => new Color(c));
   const tri = new ShapeGeometry(new Shape().moveTo(-0.18, 0).lineTo(0.18, 0).lineTo(0, -0.38));
   const N = 13;
-  for (let i = 0; i < N; i++) {
-    const t = i / (N - 1);
-    const f = new Mesh(tri, colors[i % colors.length]);
-    f.position.set(-3.3 + t * 6.6, 4.85 - Math.sin(t * Math.PI) * 0.35, -0.95);
-    flags.push(f);
-    g.add(f);
-  }
+  const flags = new InstancedMesh(tri, new MeshLambertMaterial({ side: DoubleSide }), N);
+  flags.userData.live = true;
+  flags.frustumCulled = false;
+  const pose = new Object3D();
+  const sway = (time: number) => {
+    for (let i = 0; i < N; i++) {
+      const t = i / (N - 1);
+      pose.position.set(-3.3 + t * 6.6, 4.85 - Math.sin(t * Math.PI) * 0.35, -0.95);
+      pose.rotation.x = Math.sin(time * 2.6 + i * 0.7) * 0.35;
+      pose.updateMatrix();
+      flags.setMatrixAt(i, pose.matrix);
+    }
+    flags.instanceMatrix.needsUpdate = true;
+  };
+  for (let i = 0; i < N; i++) flags.setColorAt(i, colors[i % colors.length]);
+  sway(0);
+  g.add(flags);
 
   g.traverse((o) => {
     if ((o as Mesh).isMesh) (o as Mesh).castShadow = true;
   });
   texturize(g, 2, 0.24, 6);
+  mergeStatic(g, SMALL_SHADOWS);
 
   /** Paints the leaderboard face: header, course name, and the top three names. */
   const paintBoard = (course: string, names: (string | undefined)[], status?: string) => {
@@ -278,7 +292,7 @@ export function createRaceOffice() {
       const w = sea(x, z);
       g.position.set(x, w.h, z);
       g.rotation.set(-w.sz * 0.5, heading, w.sx * 0.5, 'YXZ');
-      flags.forEach((f, i) => (f.rotation.x = Math.sin(t * 2.6 + i * 0.7) * 0.35));
+      sway(t);
     },
   };
 }

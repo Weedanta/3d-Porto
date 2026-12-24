@@ -5,7 +5,6 @@
  * (one draw call per kind), soft real-time shadows and an original cartoon sailing ship.
  */
 import {
-  AdditiveBlending,
   BoxGeometry,
   BufferGeometry,
   CanvasTexture,
@@ -44,12 +43,16 @@ import {
 import { Font } from 'three/examples/jsm/loaders/FontLoader.js';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import monumentFontData from './content/monument-font.json';
-import { ISLAND_SHAPES, rng, ZONES, type Zone, type ZoneId } from './layout';
+import { ISLAND_SHAPES, rng, ZONES, type ZoneId } from './layout';
+import type { LampSpec } from './lamps';
+import { mergeStatic } from './merge';
 import { createClouds } from './clouds';
 import { QUALITY } from './quality';
 import { blobRadius, type CircleCollider } from './sim';
 import { cloth, dress, letLightThrough, loadSurface } from './surfaces';
-import { AIR_GLSL } from './air';
+import { AIR_GLSL, AIR_UNIFORMS } from './air';
+import { lighthouse } from './lighthouse';
+import type { Sky } from './daytime';
 
 // ---------------------------------------------------------------- noise
 
@@ -275,10 +278,10 @@ function sway(mat: Material, amount: number, soft = false) {
 
 // ---------------------------------------------------------------- shared materials
 
-const lambert = (color: string, flat = true) => new MeshLambertMaterial({ color, flatShading: flat });
+export const lambert = (color: string, flat = true) => new MeshLambertMaterial({ color, flatShading: flat });
 
-const brickMaterial = () => dress(new MeshLambertMaterial({ color: '#c0603f', map: textures().grain }), 'brick', { density: 0.75, relief: 0.9 });
-const stoneMaterial = () => dress(new MeshLambertMaterial({ color: '#a39d8e', map: textures().grain }), 'stone', { density: 0.5, relief: 0.9 });
+export const brickMaterial = () => dress(new MeshLambertMaterial({ color: '#c0603f', map: textures().grain }), 'brick', { density: 0.75, relief: 0.9 });
+export const stoneMaterial = () => dress(new MeshLambertMaterial({ color: '#a39d8e', map: textures().grain }), 'stone', { density: 0.5, relief: 0.9 });
 
 /** GLSL: samples a tiling texture from the three sides, so steep faces are not smeared. `w` are the side weights. */
 const TRIPLANAR = /* glsl */ `
@@ -404,7 +407,7 @@ function groundMaterial(grain: Texture) {
 }
 
 let mats: ReturnType<typeof makeMaterials> | null = null;
-const materials = () => (mats ??= makeMaterials());
+export const materials = () => (mats ??= makeMaterials());
 
 function makeMaterials() {
   const t = textures();
@@ -432,13 +435,14 @@ function makeMaterials() {
     umbrella: new MeshLambertMaterial({ map: t.umbrella, side: DoubleSide, flatShading: true }),
     checker: new MeshLambertMaterial({ map: t.checker, side: DoubleSide }),
     lamp: new MeshBasicMaterial({ color: '#fff1a8' }),
+    flame: new MeshBasicMaterial({ color: '#ffb347' }),
   };
 }
 
 // ---------------------------------------------------------------- geometry helpers
 
 /** A cylinder spanning two points (spars, posts). */
-function beam(a: Vector3, b: Vector3, r: number, mat: Material, segments = 5) {
+export function beam(a: Vector3, b: Vector3, r: number, mat: Material, segments = 5) {
   const d = b.clone().sub(a);
   const m = new Mesh(new CylinderGeometry(r, r, d.length(), segments), mat);
   m.position.copy(a).add(b).multiplyScalar(0.5);
@@ -460,6 +464,7 @@ export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed 
     const m = o as Mesh;
     if (!m.isMesh || Array.isArray(m.material)) return;
     const mat = m.material as MeshLambertMaterial;
+    if (mat.userData.baked && !mat.userData.density) return; // wears a baked texture with its own UVs
     if (!(mat instanceof MeshLambertMaterial) || (mat.map && mat.map !== grain && !mat.userData.density)) return;
     // Baked surfaces bring their own colour: their vertices only carry the mottling.
     if (!base.has(mat)) base.set(mat, mat.userData.density ? new Color('#ffffff') : mat.color.clone());
@@ -509,7 +514,10 @@ export function texturize(root: Object3D, density = 1.4, variation = 0.22, seed 
   }
 }
 
-function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
+/** The light version leaves out the shadows of parts smaller than this (metres). */
+export const SMALL_SHADOWS = { minShadow: QUALITY.lite ? 0.6 : 0 };
+
+export function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
   o.traverse((c) => {
     c.castShadow = cast;
     c.receiveShadow = receive;
@@ -521,7 +529,7 @@ function shadows<T extends Object3D>(o: T, cast = true, receive = false): T {
  * A boulder: a lumpy ball with its sides split off along random planes, edges worn round, mossy where it faces up,
  * a wet dark band and sand at the waterline.
  */
-function rockGeometry(seed: number, detail = 3) {
+export function rockGeometry(seed: number, detail = 3) {
   const rand = rng(seed * 101 + 7);
   const cuts = Array.from({ length: 11 }, () => {
     const a = rand() * Math.PI * 2;
@@ -794,7 +802,7 @@ class Batch {
 
 // ---------------------------------------------------------------- islands
 
-interface Style {
+export interface Style {
   height: number;
   rocky?: boolean;
   palms: number;
@@ -849,15 +857,13 @@ function lerpTable(tab: [number, number][], t: number) {
   return tab[tab.length - 1][1];
 }
 
-class IslandSurface {
-  readonly shape: readonly number[];
+export class IslandSurface {
   constructor(
-    readonly zone: Zone,
+    readonly zone: { x: number; z: number },
     readonly style: Style,
     readonly seed: number,
-  ) {
-    this.shape = ISLAND_SHAPES[zone.id];
-  }
+    readonly shape: readonly number[],
+  ) {}
   radius(angle: number) {
     return blobRadius(this.shape, angle);
   }
@@ -891,7 +897,7 @@ class IslandSurface {
   }
 }
 
-function islandMesh(s: IslandSurface) {
+export function islandMesh(s: IslandSurface) {
   const pos: number[] = [];
   const col: number[] = [];
   const uv: number[] = [];
@@ -945,7 +951,7 @@ function islandMesh(s: IslandSurface) {
 
 // ---------------------------------------------------------------- landmarks (one per island, they make each one recognisable)
 
-type Animated = { group: Group; update?: (t: number) => void };
+export type Animated = { group: Group; update?: (t: number, night: number) => void };
 
 /** Balinese split gate (candi bentar) welcoming visitors to the About island. */
 function candiBentar(groundAt: (x: number, z: number) => number): Animated {
@@ -987,7 +993,9 @@ function candiBentar(groundAt: (x: number, z: number) => number): Animated {
   // A yellow and a white one, the usual temple pair.
   g.add(gateCarvings(levels));
   const pair = [tedung(-3.35, 0.5, '#f3b92b', '#b3261e'), tedung(3.35, 0.5, '#fbf4e2', '#e0a52c')];
+  for (const p of pair) p.userData.live = true;
   g.add(...pair);
+  g.add(torch(-1.9, groundAt(-1.9, 2.3) - 0.1, 2.3), torch(1.9, groundAt(1.9, 2.3) - 0.1, 2.3));
   return {
     group: shadows(g, true, true),
     update: (t) => pair.forEach((p, i) => p.rotation.set(Math.sin(t * 1.1 + i * 2) * 0.018, 0, Math.sin(t * 0.9 + i) * 0.025)),
@@ -1136,7 +1144,7 @@ function tedungCloth(cloth: string, accent: string) {
  * Tedung, the ceremonial umbrella that stands in pairs beside a Balinese temple gate: three tiers of cloth with a
  * scalloped, fringed valance, gold tassels, a tall gilded finial and poleng (black and white) cloth round the pole.
  */
-function tedung(x: number, z: number, colour: string, accent: string) {
+export function tedung(x: number, z: number, colour: string, accent: string) {
   const m = materials();
   const g = new Group();
   const mats = tedungCloth(colour, accent);
@@ -1190,46 +1198,29 @@ function tedung(x: number, z: number, colour: string, accent: string) {
   return g;
 }
 
-function lighthouse(): Animated {
+/** Marks a mesh as a light source: lamps.ts gives it a glow at night. */
+export function lit<T extends Object3D>(o: T, spec: LampSpec): T {
+  o.userData.lamp = spec;
+  return o;
+}
+
+/** Bamboo torch (obor). */
+export function torch(x: number, y: number, z: number, height = 1.9) {
   const m = materials();
   const g = new Group();
-  const tower = new Mesh(new CylinderGeometry(0.55, 0.85, 5.2, 14), m.white);
-  tower.position.y = 2.6;
-  g.add(tower);
-  for (const y of [1.4, 3.5]) {
-    const r = (yy: number) => 0.85 - (0.3 * yy) / 5.2 + 0.02;
-    const band = new Mesh(new CylinderGeometry(r(y + 0.35), r(y - 0.35), 0.7, 14), m.red);
-    band.position.y = y;
-    g.add(band);
-  }
-  const gallery = new Mesh(new CylinderGeometry(0.85, 0.85, 0.12, 14), m.dark);
-  gallery.position.y = 5.26;
-  const lamp = new Mesh(new CylinderGeometry(0.42, 0.42, 0.7, 12), m.lamp);
-  lamp.position.y = 5.67;
-  const roof = new Mesh(new ConeGeometry(0.62, 0.6, 12), m.red);
-  roof.position.y = 6.32;
-  const door = new Mesh(new BoxGeometry(0.5, 0.9, 0.1), m.dark);
-  door.position.set(0, 0.45, 0.83);
-  g.add(gallery, lamp, roof, door);
-  shadows(g);
-  lamp.castShadow = false;
-
-  const beamGeo = new ConeGeometry(0.9, 8, 18, 1, true);
-  beamGeo.translate(0, -4, 0);
-  beamGeo.rotateZ(Math.PI / 2);
-  const beamMesh = new Mesh(
-    beamGeo,
-    new MeshBasicMaterial({ color: '#fff3b8', transparent: true, opacity: 0.09, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
-  );
-  const pivot = new Group();
-  pivot.position.y = 5.67;
-  pivot.add(beamMesh);
-  g.add(pivot);
-  return { group: g, update: (t) => (pivot.rotation.y = t * 0.7) };
+  const pole = new Mesh(new CylinderGeometry(0.05, 0.065, height, 6), m.wood);
+  pole.position.y = height / 2;
+  const bowl = new Mesh(new CylinderGeometry(0.15, 0.08, 0.2, 8), m.dark);
+  bowl.position.y = height + 0.06;
+  const flame = lit(new Mesh(new ConeGeometry(0.1, 0.34, 7), m.flame), { color: '#ff9a3c', size: 2.3, power: 1 });
+  flame.position.y = height + 0.3;
+  g.add(shadows(pole), shadows(bowl), flame);
+  g.position.set(x, y, z);
+  return g;
 }
 
 /** Open Balinese pavilion (bale) with a thatched roof. */
-function bale(w = 2.3) {
+export function bale(w = 2.3) {
   const m = materials();
   const g = new Group();
   const k = w / 2 - 0.15;
@@ -1279,7 +1270,7 @@ function boardUVs(geo: BufferGeometry, density: number) {
  * Four-sided thatched roof, `r` from the centre to the middle of each eave. UVs follow each slope in metres, so the
  * straw runs straight down every side instead of fanning out, and the eaves have the thickness of real alang-alang.
  */
-function thatchRoof(r: number, h: number) {
+export function thatchRoof(r: number, h: number) {
   const pos: number[] = [];
   const uv: number[] = [];
   const THICK = 0.16;
@@ -1555,6 +1546,7 @@ function flagPole(mat: MeshLambertMaterial, height = 3.2): Animated {
   fabric.flatShading = false;
   const flag = new Mesh(geo, fabric);
   flag.position.y = height - 0.4;
+  flag.userData.live = true;
   g.add(pole, flag);
   shadows(g);
   return {
@@ -1584,13 +1576,16 @@ export interface World {
   group: Group;
   /** Ground height at each island's centre, for labels. */
   peaks: Record<ZoneId, number>;
-  update(t: number): void;
+  update(t: number, night: number): void;
+  /** Parts of the world that the sea mirrors. */
+  mirrored: Object3D[];
 }
 
 export function buildWorld(seaRocks: readonly CircleCollider[]): World {
   const m = materials();
   const group = new Group();
-  const updates: ((t: number) => void)[] = [];
+  const updates: ((t: number, night: number) => void)[] = [];
+  const mirrored: Object3D[] = [];
   const peaks = {} as Record<ZoneId, number>;
 
   const leaves = new Batch();
@@ -1612,7 +1607,7 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
 
   ZONES.forEach((zone, zi) => {
     const style = STYLE[zone.id];
-    const s = new IslandSurface(zone, style, 101 + zi * 37);
+    const s = new IslandSurface(zone, style, 101 + zi * 37, ISLAND_SHAPES[zone.id]);
     const rand = rng(500 + zi * 13);
     const island = new Group();
     island.position.set(zone.x, 0, zone.z);
@@ -1766,14 +1761,17 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
         );
         break;
       case 'projects':
+        for (const [x, z] of [[-0.4, 3.2], [3.4, 1.6], [-4.4, -1.4]]) island.add(torch(x, ground(x, z), z));
         place({ group: bale(2.4) }, -2.2, 1.6, 0.3);
         place({ group: bale(2.0) }, 2.6, -1.8, -0.4);
         break;
       case 'skills':
         place(crates(), 0, 0.6, 0); // front faces the camera
+        for (const x of [-3.7, 3.4]) island.add(torch(x, ground(x, 2.4), 2.4));
         break;
       case 'achievements':
         place(flagPole(m.gold, 3.4), 0, 0);
+        for (const x of [-1.4, 1.4]) island.add(torch(x, ground(x, 0.7), 0.7, 1.5));
         break;
       case 'career': {
         place({ group: bale(2.4) }, 0, 0, 0.2);
@@ -1794,29 +1792,34 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
             jetty.add(post);
           }
         }
+        for (const sx of [-0.68, 0.68]) jetty.add(torch(sx, 0.6, len - 0.15, 1.5));
         jetty.position.set(Math.cos(a) * r0, 0, Math.sin(a) * r0);
         jetty.rotation.y = Math.atan2(Math.cos(a), Math.sin(a));
         island.add(shadows(jetty, true, true));
         break;
       }
       case 'contact':
-        place(lighthouse(), 0, 0);
+        place(lighthouse(ground(0, 0)), 0, 0);
         break;
       case 'games':
         place(flagPole(m.checker, 3.6), 0, 0);
         island.add(umbrella(2.4, 1.6, 0.12), umbrella(-2.2, -1.4, -0.1));
         island.children.slice(-2).forEach((u) => (u.position.y = ground(u.position.x, u.position.z)));
+        for (const [x, z] of [[-2.6, 2.6], [3.4, -0.6]]) island.add(torch(x, ground(x, z), z));
         break;
     }
+    mergeStatic(island, SMALL_SHADOWS);
+    mirrored.push(island);
     group.add(island);
   });
 
-  group.add(trunks.build(trunkGeometry(), m.trunk));
-  group.add(fronds.build(frondGeometry(), m.frond));
+  const palms = [trunks.build(trunkGeometry(), m.trunk), fronds.build(frondGeometry(), m.frond)];
+  group.add(...palms);
   group.add(nuts.build(new SphereGeometry(0.15, 7, 5), m.nut));
   group.add(leaves.build(twigGeometry(), m.leaf, false));
   // The dark cores cast the bushes' shadows; thousands of single leaves would double the cost for the same blur.
-  group.add(cores.build(new IcosahedronGeometry(1, 1), m.bushCore));
+  const bushes = cores.build(new IcosahedronGeometry(1, 1), m.bushCore);
+  group.add(bushes);
   group.add(blooms.build(blossomGeometry(), m.bloom, false));
   group.add(tufts.build(tuftGeometry(), m.tuft, false));
   group.add(flowers.build(blossomGeometry().rotateX(-Math.PI / 2), m.bloom, false));
@@ -1832,9 +1835,11 @@ export function buildWorld(seaRocks: readonly CircleCollider[]): World {
     o.updateMatrix();
     seaRockBatches[Math.floor(rand() * 2)].add(o.matrix);
   }
-  seaRockBatches.forEach((b, i) => group.add(b.build(rockGeometry(i ? 23 : 9, 4), m.rock)));
+  const boulders = seaRockBatches.map((b, i) => b.build(rockGeometry(i ? 23 : 9, 4), m.rock));
+  group.add(...boulders);
+  mirrored.push(...palms, bushes, ...boulders);
 
-  return { group, peaks, update: (t) => updates.forEach((u) => u(t)) };
+  return { group, peaks, mirrored, update: (t, night) => updates.forEach((u) => u(t, night)) };
 }
 
 // ---------------------------------------------------------------- the ship
@@ -2456,6 +2461,7 @@ export function createShip() {
   for (const x of [-CW * 0.25, CW * 0.25]) {
     const win = new Mesh(new CircleGeometry(0.11, 16), new MeshBasicMaterial({ color: '#ffd97a' }));
     win.position.set(x, WALL * 0.55, CD / 2 + 0.01);
+    lit(win, { color: '#ffb04a', size: 0.6, power: 0.45 });
     const frame = new Mesh(new TorusGeometry(0.12, 0.025, 6, 18), gold);
     frame.position.copy(win.position);
     cabin.add(win, frame);
@@ -2491,6 +2497,7 @@ export function createShip() {
   // Where the crown floats once every treasure is found: just above the ridge of the house.
   const crownAnchor = new Group();
   crownAnchor.position.set(0, WALL + RH + 0.42, 0);
+  crownAnchor.userData.live = true;
   cabin.add(crownAnchor);
   body.add(cabin);
   // Stern lantern on a bracket.
@@ -2498,6 +2505,7 @@ export function createShip() {
   const lanternBase = deckAt(lanternZ).y + 0.3;
   const lantern = new Mesh(new SphereGeometry(0.11, 12, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
   lantern.position.set(0, lanternBase + 0.62, lanternZ + 0.1);
+  lit(lantern, { color: '#ffb04a', size: 1.9, power: 1.2 });
   const lanternCap = new Mesh(new ConeGeometry(0.13, 0.12, 6), dark);
   lanternCap.position.set(0, lanternBase + 0.76, lanternZ + 0.1);
   body.add(lantern, lanternCap, beam(new Vector3(0, lanternBase, lanternZ), new Vector3(0, lanternBase + 0.82, lanternZ + 0.1), 0.025, dark, 4));
@@ -2597,6 +2605,7 @@ export function createShip() {
 
   const sailMap = sailCloth(512, 384);
   const sails = new Group();
+  sails.userData.live = true;
   const lower = squareSail(2.9, 1.7, sailMap);
   lower.position.y = deckY + 1.75;
   const upper = squareSail(2.2, 1.25, sailMap);
@@ -2649,6 +2658,7 @@ export function createShip() {
   flagTex.colorSpace = SRGBColorSpace;
   const flag = new Mesh(flagGeo, new MeshLambertMaterial({ map: flagTex, side: DoubleSide }));
   flag.position.set(0, staffTop - 0.34, 0);
+  flag.userData.live = true;
   sails.add(flag);
   sails.position.z = mastZ;
   body.add(sails);
@@ -2656,23 +2666,32 @@ export function createShip() {
   texturize(root, 1.6, 0.26, 3);
   shadows(root);
   for (const [m, w] of inks) addInk(m, w);
-  return { root, body, sail: sails, waveFlag, crownAnchor };
+  mergeStatic(body, SMALL_SHADOWS);
+  // The merged lantern leaves a marker behind; game.ts puts a real light there.
+  let lamp: Object3D = crownAnchor;
+  body.traverse((o) => ((o.userData.lamp as LampSpec | undefined)?.power ?? 0) > 1 && (lamp = o));
+  return { root, body, sail: sails, waveFlag, crownAnchor, lantern: lamp };
 }
 
 // ---------------------------------------------------------------- sky (same look as the share poster)
 
 /**
  * The sky dome: deep blue overhead fading into the fog colour at the horizon (so distant islands and the sea melt
- * into it), the sun with its glow, and two rings of cumulus: small pale ones far off, big ones nearer.
- * It follows the camera, so it is always "far". `setStorm(k)` greys it out.
+ * into it), the sun with its glow, stars, the moon and the odd shooting star at night, and rings of cumulus.
+ * It follows the camera, so it is always "far". `storm` greys it out.
  */
-export function createSky(horizon: string) {
+export function createSky(noise: Texture) {
   const uniforms = {
-    uTop: { value: new Color('#2c86d8') },
-    uMid: { value: new Color('#79c1ee') },
-    uHorizon: { value: new Color(horizon) },
+    ...AIR_UNIFORMS,
+    uTop: { value: new Color() },
+    uMid: { value: new Color() },
+    uHorizon: { value: new Color() },
     uStorm: { value: new Color('#46505b') },
     uStormK: { value: 0 },
+    uNight: { value: 0 },
+    uMoon: { value: 0 },
+    uTime: { value: 0 },
+    uNoise: { value: noise },
   };
   const dome = new Mesh(
     new SphereGeometry(380, 32, 16),
@@ -2683,8 +2702,24 @@ export function createSky(horizon: string) {
       fog: false,
       vertexShader: `varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
       fragmentShader: `
-        uniform vec3 uTop, uMid, uHorizon, uStorm; uniform float uStormK; varying vec3 vDir;
+        uniform vec3 uTop, uMid, uHorizon, uStorm; uniform float uStormK, uNight, uMoon, uTime; uniform sampler2D uNoise; varying vec3 vDir;
         ${AIR_GLSL}
+        vec3 hash3(vec2 p) {
+          vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+          q += dot(q, q.yxz + 33.33);
+          return fract((q.xxy + q.yzz) * q.zyx);
+        }
+        /** One star per cell of a grid on the sky; most cells stay empty or faint. */
+        vec3 stars(vec2 p, float px) {
+          vec2 cell = floor(p);
+          vec3 r = hash3(cell);
+          float d = length(fract(p) - 0.2 - 0.6 * r.xy);
+          float mag = pow(r.z, 12.0);
+          float twinkle = 0.72 + 0.28 * sin(uTime * (1.5 + 3.0 * r.x) + r.y * 40.0);
+          vec3 tint = mix(vec3(1.0, 0.86, 0.72), vec3(0.74, 0.86, 1.0), r.y);
+          float size = max(0.05 + 0.05 * mag, px);
+          return tint * (0.1 + mag * 1.5) * twinkle * (1.0 - smoothstep(size * 0.3, size, d)) * step(0.62, r.z);
+        }
         void main() {
           vec3 dir = normalize(vDir);
           float h = dir.y;
@@ -2694,11 +2729,49 @@ export function createSky(horizon: string) {
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
           gl_FragColor.rgb = airTint(gl_FragColor.rgb, dir);
-          // The disc and the bright haze right around it.
-          float s = max(dot(dir, AIR_SUN), 0.0);
+          float s = max(dot(dir, airSun), 0.0);
           float clear = 1.0 - smoothstep(0.0, 0.5, uStormK);
-          gl_FragColor.rgb += vec3(1.0, 0.86, 0.6) * (pow(s, 1400.0) * 0.22 + pow(s, 160.0) * 0.1) * clear;
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(1.0, 1.0, 0.97), smoothstep(0.99955, 0.99975, s) * clear);
+          if (uNight > 0.3 && clear > 0.0) {
+            float dark = smoothstep(0.3, 1.0, uNight) * clear * smoothstep(0.0, 0.14, h);
+            vec2 p = dir.xz / (1.0 + abs(h)) * 58.0; // stereographic, so stars stay round
+            float px = length(fwidth(p));
+            // The Milky Way: a ragged band of dust with more stars in it.
+            vec3 pole = normalize(vec3(0.55, 0.62, 0.56));
+            float across = dot(dir, pole);
+            float dust = texture2D(uNoise, p * 0.006).b * 0.6 + texture2D(uNoise, p * 0.02 + 0.4).a * 0.4;
+            float band = exp(-across * across * 26.0) * (0.35 + dust);
+            vec3 sky = stars(p, px * 1.3) + stars(p.yx * 1.9 + 17.0, px * 1.9 * 1.3) * (0.35 + band);
+            sky += mix(vec3(0.13, 0.16, 0.3), vec3(0.32, 0.25, 0.32), dust) * band * 0.75;
+            // Now and then a shooting star.
+            float turn = floor(uTime / 7.0);
+            vec3 r = hash3(vec2(turn, 3.0));
+            float life = fract(uTime / 7.0) * 9.0;
+            if (life < 1.0) {
+              vec2 from = vec2((r.x - 0.5) * 34.0, -20.0 - r.y * 18.0);
+              vec2 way = normalize(vec2(r.z - 0.5, 0.35));
+              vec2 q = p - from - way * life * 16.0;
+              float along = dot(q, way);
+              float off = abs(dot(q, vec2(-way.y, way.x)));
+              sky += vec3(0.9, 0.95, 1.0) * smoothstep(-7.0, 0.0, along) * step(along, 0.0) * (1.0 - smoothstep(0.0, 0.1 + px, off)) * sin(life * 3.14);
+            }
+            gl_FragColor.rgb += sky * dark * (1.0 - smoothstep(0.985, 0.999, s) * uMoon);
+          }
+          // The sun's disc and the bright haze right around it.
+          float day = (1.0 - uMoon) * clear;
+          gl_FragColor.rgb += airGlow.rgb * (pow(s, 1400.0) * 0.26 + pow(s, 160.0) * 0.12) * day;
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(airGlow.rgb, vec3(1.0, 1.0, 0.97), 0.75), smoothstep(0.99955, 0.99975, s) * day * smoothstep(-0.02, 0.0, h));
+          // The moon: a disc with its dark seas, a soft halo around it.
+          if (uMoon > 0.0) {
+            vec3 mr = normalize(cross(vec3(0.0, 1.0, 0.0), airSun));
+            vec2 m = vec2(dot(dir, mr), dot(dir, cross(airSun, mr))) / 0.036;
+            float disc = (1.0 - smoothstep(0.96, 1.02, length(m))) * step(0.0, s - 0.9);
+            float seas = smoothstep(0.42, 0.72, texture2D(uNoise, m * 0.045 + 0.31).b);
+            float limb = 0.82 + 0.18 * sqrt(max(0.0, 1.0 - dot(m, m)));
+            vec3 moon = mix(vec3(1.0, 0.985, 0.93), vec3(0.76, 0.79, 0.84), seas * 0.75) * limb;
+            float up = clear * uMoon;
+            gl_FragColor.rgb += vec3(0.55, 0.68, 0.95) * (pow(s, 380.0) * 0.32 + pow(s, 60.0) * 0.12) * up;
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, moon, disc * up);
+          }
         }`,
     }),
   );
@@ -2710,13 +2783,17 @@ export function createSky(horizon: string) {
   group.add(clouds.mesh);
   return {
     group,
-    update(cameraPos: Vector3, dt: number) {
+    update(cameraPos: Vector3, dt: number, sky: Sky, storm: number) {
       group.position.copy(cameraPos);
-      clouds.update(dt, cameraPos);
-    },
-    setStorm(k: number) {
-      uniforms.uStormK.value = k;
-      clouds.setStorm(uniforms.uStorm.value, k);
+      uniforms.uTime.value += dt;
+      uniforms.uTop.value.copy(sky.top);
+      uniforms.uMid.value.copy(sky.mid);
+      uniforms.uHorizon.value.copy(sky.horizon);
+      uniforms.uStorm.value.set('#46505b').multiplyScalar(1 - 0.6 * sky.night);
+      uniforms.uStormK.value = storm;
+      uniforms.uNight.value = sky.night;
+      uniforms.uMoon.value = smoothstep(0.93, 1, sky.night) * (sky.seen.x > 0 ? 1 : 0);
+      clouds.update(dt, cameraPos, sky, uniforms.uStorm.value, storm);
     },
   };
 }
@@ -2748,6 +2825,8 @@ export function createWake(max = 120) {
   const o = new Object3D();
   return {
     mesh,
+    /** Foam takes the colour of the light; at night it glows with plankton. */
+    tint: mat.color,
     spawn(x: number, z: number, vx: number, vz: number, life: number, size: number, alpha: number) {
       const q = P[next];
       next = (next + 1) % max;
@@ -2899,6 +2978,7 @@ export function createMonument(name: string, role: string) {
     }
     const lamp = new Mesh(new SphereGeometry(0.26, 12, 8), new MeshBasicMaterial({ color: '#ffd97a' }));
     lamp.position.y = y + 0.3;
+    lit(lamp, { color: '#ffb04a', size: 3, power: 1.2 });
     const cap = new Mesh(new ConeGeometry(0.42, 0.5, 4), stone);
     cap.position.y = y + 0.8;
     cap.rotation.y = Math.PI / 4;
@@ -2936,6 +3016,7 @@ export function createMonument(name: string, role: string) {
   texturize(group, 1.1, 0.24, 13);
   shadows(group);
   letters.receiveShadow = true;
+  mergeStatic(group, SMALL_SHADOWS);
 
   // Colliders along the slab and around the pillars.
   const colliders: CircleCollider[] = [];

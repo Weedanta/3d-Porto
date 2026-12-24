@@ -360,3 +360,63 @@ export function stepRace(r: RaceState, x: number, z: number, dt: number): RaceEv
 
 /** The kraken's lair in open water, north-east of the Project Isles. */
 export const KRAKEN = { x: 100, z: -92, r: 7 };
+
+// ---------------------------------------------------------------- hidden places
+
+export type PlaceId = 'pura' | 'wreck' | 'jukung' | 'whale';
+
+/** Places that no buoy points at. `near` is how close the ship must come to discover one. */
+export const PLACES: Record<PlaceId, { x: number; z: number; near: number }> = {
+  pura: { x: -100, z: -78, near: 24 },
+  wreck: { x: 118, z: 14, near: 19 },
+  jukung: { x: 48, z: 104, near: 19 },
+  whale: { x: -114, z: -4, near: 27 },
+};
+export const PLACE_IDS = Object.keys(PLACES) as PlaceId[];
+
+/** Outline of the temple rock. */
+export const PURA_SHAPE = islandShape(9, 909, 0.8);
+
+/** Collision circles of the wreck, relative to PLACES.wreck: hull, bow and the rocks that broke it. */
+export const WRECK_PARTS = [
+  { x: 0, z: 0, r: 2.6 },
+  { x: -3.4, z: 1.2, r: 2.2 },
+  { x: 3.4, z: -1.2, r: 2.2 },
+  { x: 6.4, z: -4.2, r: 2 },
+  { x: -6.8, z: 4.4, r: 1.7 },
+  { x: 1.6, z: 5.2, r: 1.3 },
+] as const;
+
+/** Where the fishing boats lie, relative to PLACES.jukung, and how each is turned. */
+export const JUKUNG_BOATS = [
+  { x: 0, z: 0, turn: 0.4 },
+  { x: 7.5, z: -4.5, turn: 1.1 },
+  { x: -7, z: -5.5, turn: -0.5 },
+  { x: 2.5, z: 8.5, turn: 2.6 },
+] as const;
+
+/** Drifting bottles, in the order of `bottles` in content.json. */
+export const BOTTLE_SPOTS = [
+  { x: -18, z: 37 },
+  { x: 54, z: 20 },
+  { x: 112, z: -42 },
+  { x: 62, z: -98 },
+  { x: -44, z: -96 },
+  { x: -112, z: -46 },
+  { x: -34, z: 122 },
+  { x: 100, z: 84 },
+] as const;
+
+/** The undiscovered or known place the ship is at, or null. */
+export function placeAt(x: number, z: number): PlaceId | null {
+  return PLACE_IDS.find((id) => Math.hypot(PLACES[id].x - x, PLACES[id].z - z) < PLACES[id].near) ?? null;
+}
+
+/** Everything the hidden places need kept free of rocks. */
+export const PLACE_CLEARANCE: readonly { x: number; z: number; r: number }[] = [
+  { ...PLACES.pura, r: 17 },
+  { ...PLACES.wreck, r: 15 },
+  { ...PLACES.jukung, r: 17 },
+  { ...PLACES.whale, r: 22 },
+  ...BOTTLE_SPOTS.map((b) => ({ ...b, r: 7 })),
+];

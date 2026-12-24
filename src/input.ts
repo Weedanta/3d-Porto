@@ -1,5 +1,5 @@
-import { anchorIcon, boltIcon, resetIcon } from './icons';
-import { joystickToControls, prefersTouchUI, type Controls } from './sim';
+import { anchorIcon, boltIcon, cannonIcon, resetIcon } from './icons';
+import { joystickToChase, joystickToControls, prefersTouchUI, type Controls } from './sim';
 
 const UP = new Set(['KeyW', 'ArrowUp']);
 const DOWN = new Set(['KeyS', 'ArrowDown']);
@@ -35,6 +35,7 @@ export function detectTouchUI(): boolean {
 export class Input {
   onReset?: () => void;
   onAction?: () => void;
+  onFire?: () => void;
   enabled = false;
 
   private keys = new Set<string>();
@@ -52,6 +53,7 @@ export class Input {
       'beforeend',
       `<div id="joy-zone" aria-hidden="true"><div class="joy-base"><div class="joy-knob"></div></div></div>
        <div id="touch-buttons">
+         <button id="btn-fire" class="touch-btn" aria-label="Fire the cannons">${cannonIcon}</button>
          <button id="btn-action" class="touch-btn" aria-label="Interact">${anchorIcon}</button>
          <button id="btn-boost" class="touch-btn" aria-label="Boost">${boltIcon}</button>
        </div>
@@ -70,14 +72,18 @@ export class Input {
     this.bindJoystick(root.querySelector<HTMLElement>('#joy-zone')!);
     this.bindHold(root.querySelector('#btn-boost')!, (v) => (this.boostHeld = v));
     this.bindTap(root.querySelector('#btn-action')!, () => this.onAction?.());
+    this.bindTap(root.querySelector('#btn-fire')!, () => this.onFire?.());
     this.bindTap(root.querySelector('#btn-reset')!, () => this.onReset?.());
   }
 
-  /** Controls for this physics step. heading is needed because the joystick is absolute. */
-  controls(heading: number): Controls {
+  /**
+   * Controls for this physics step. The joystick is absolute on screen, so it needs the ship's heading as seen by the
+   * camera; null means the view turns with the ship.
+   */
+  controls(heading: number | null): Controls {
     if (!this.enabled) return { throttle: 0, steer: 0, boost: false };
     const boost = this.boostHeld || [...BOOST].some((k) => this.keys.has(k));
-    if (this.joy.id !== -1) return joystickToControls(this.joy.x, this.joy.y, heading, boost);
+    if (this.joy.id !== -1) return heading === null ? joystickToChase(this.joy.x, this.joy.y, boost) : joystickToControls(this.joy.x, this.joy.y, heading, boost);
     const has = (set: Set<string>) => [...set].some((k) => this.keys.has(k));
     return {
       throttle: (has(UP) ? 1 : 0) - (has(DOWN) ? 1 : 0),
@@ -109,6 +115,7 @@ export class Input {
     if (DRIVE.has(e.code)) this.setTouchUI(false);
     if (!this.enabled) return;
     if (e.code === 'KeyR') this.onReset?.();
+    if (e.code === 'KeyF') this.onFire?.();
     if (e.code === 'KeyE' || e.code === 'Enter' || e.code === 'Space') this.onAction?.();
   };
 

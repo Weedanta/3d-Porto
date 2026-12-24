@@ -36,10 +36,13 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GATE_HALF_WIDTH, KRAKEN, rng, WORLD_RADIUS, ZONES, type Gate, type RaceId, type RaceState } from './layout';
 import type { CircleCollider } from './sim';
+import { AIR_UNIFORMS } from './air';
 import { CLOUD_ASPECT, cloudNoise, loadClouds } from './clouds';
-import { cloth, paintedSteel } from './surfaces';
+import { hide, scaleUV, tint, turned } from './craft';
+import { QUALITY } from './quality';
+import { cloth, dress, paintedSteel } from './surfaces';
 import type { WaveSample } from './water';
-import { texturize } from './world';
+import { noise2, texturize } from './world';
 
 type Sea = (x: number, z: number) => WaveSample;
 const UP = new Vector3(0, 1, 0);
@@ -73,12 +76,6 @@ const GATE_COLORS = {
   start: new Color('#d8432f'),
 };
 
-function scaleUV(geo: BufferGeometry, u: number, v: number, v0 = 0) {
-  const uv = geo.attributes.uv;
-  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * u, uv.getY(i) * v + v0);
-  return geo;
-}
-
 /** Red and white post, 3.8 m: every band is its own piece, so the colours meet in a sharp line. */
 function postGeometry() {
   const BANDS = 8;
@@ -88,7 +85,7 @@ function postGeometry() {
     Array.from({ length: BANDS }, (_, i) => {
       const band = new CylinderGeometry(r(i + 1), r(i), h, 8, 1, i < BANDS - 1).translate(0, h * (i + 0.5), 0);
       paint(band, () => (i % 2 ? '#d8432f' : '#f7f2e8'));
-      return scaleUV(band, 0.34, 0.21, i * 0.21);
+      return scaleUV(band, 0.34, 0.21, 0, i * 0.21);
     }),
   )!;
 }
@@ -106,7 +103,7 @@ function pennantGeometry() {
     strips.map(([from, to, colour, segments]) => {
       const strip = new PlaneGeometry((to - from) * 1.5, 0.86, segments, 2).translate((from + to) * 0.75, 0, 0);
       paint(strip, () => colour);
-      return scaleUV(strip, to - from, 1, 0);
+      return scaleUV(strip, to - from, 0.6, from);
     }),
   )!;
   const p = g.attributes.position;
@@ -127,7 +124,7 @@ export function createRaceCourse(id: RaceId, RACE: Gate[]) {
   const floatGeo = scaleUV(new CylinderGeometry(0.45, 0.6, 0.7, 14), 1.4, 0.32);
   const floats = new InstancedMesh(floatGeo, paintedSteel({ tint: '#f4efe6' }), n);
   const clothTime = { value: 0 };
-  const flags = new InstancedMesh(pennantGeometry(), cloth(new MeshLambertMaterial({ vertexColors: true }), clothTime), n);
+  const flags = new InstancedMesh(pennantGeometry(), dress(cloth(new MeshLambertMaterial({ vertexColors: true }), clothTime), 'sailcloth', { relief: 0.6 }), n);
   for (let i = 0; i < n; i++) flags.setColorAt(i, GATE_COLORS.idle);
   posts.castShadow = floats.castShadow = flags.castShadow = true;
   posts.frustumCulled = floats.frustumCulled = flags.frustumCulled = false;
@@ -428,13 +425,36 @@ export interface KrakenEvent {
 }
 
 /** Eight tentacles (one instanced draw call, bent in the vertex shader) and a head with yellow eyes. */
+/** Cannonballs it takes to send the Kraken home. */
+const KRAKEN_HITS = 3;
+
 export function createKraken() {
   const uTime = { value: 0 };
-  const geo = new CylinderGeometry(0.12, 0.62, 7, 8, 28);
-  geo.translate(0, 3.5, 0);
-  // Suckers on the inner side (local -z), stripes along the length.
-  paint(geo, (x, y, z) => (z < -0.1 && Math.abs(x) < 0.4 && Math.floor(y * 3) % 2 ? '#f1b1c1' : y < 1 ? '#5a2050' : '#7c3170'));
-  const mat = new MeshLambertMaterial({ vertexColors: true });
+  const sides = QUALITY.lite ? 10 : 18;
+  const arm = scaleUV(new CylinderGeometry(0.03, 0.62, 7, sides, 36).translate(0, 3.5, 0), 1, 2.2);
+  const plum = new Color('#84407a');
+  const night = new Color('#452250');
+  const flesh = new Color('#d79aa6');
+  const c = new Color();
+  tint(arm, (x, y, z) => {
+    const r = 0.62 - (0.59 * y) / 7;
+    const blotch = noise2(x * 4 + 9, y * 1.7 + z * 3, 6);
+    return c.copy(plum).lerp(night, Math.max(0, z / r) * 0.6 + (blotch - 0.4) * 0.8).lerp(flesh, Math.min(1, Math.max(0, (-z / r - 0.35) * 1.8)));
+  });
+  // Two rows of suckers on the inner side (local -z), smaller towards the tip.
+  const suckers: BufferGeometry[] = [];
+  const COUNT = QUALITY.lite ? 9 : 15;
+  for (let i = 0; i < COUNT; i++) {
+    const y = 0.7 + 5.9 * (i / COUNT) ** 0.92;
+    const r = 0.62 - (0.59 * y) / 7;
+    for (const s of [-1, 1]) {
+      const cup = turned([[0, 0.25], [0.45, 0.3], [0.8, 0.62], [1, 0.45], [1.05, 0]], 9, 0.3).scale(r * 0.27, r * 0.24, r * 0.27);
+      tint(cup, (x, _y, z) => (Math.hypot(x, z) < r * 0.13 ? '#8a4a5c' : '#ecc3c4'));
+      suckers.push(cup.rotateX(-Math.PI / 2).rotateY(s * 0.45).translate(-s * Math.sin(0.45) * r * 0.97, y + (s > 0 ? 0.16 * r : 0), -Math.cos(0.45) * r * 0.97));
+    }
+  }
+  const geo = mergeGeometries([arm, ...suckers])!;
+  const mat = dress(new MeshLambertMaterial({ vertexColors: true }), 'whaleskin', { relief: 1.3 });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uTime;
     shader.vertexShader =
@@ -470,19 +490,39 @@ export function createKraken() {
 
   const head = new Group();
   head.position.y = 1.1;
-  const skull = new Mesh(new SphereGeometry(2.8, 20, 14), new MeshLambertMaterial({ color: '#6d2a63', flatShading: true }));
+  // A lumpy mantle that hangs over the brows; same skin as the arms.
+  const mantle = scaleUV(new SphereGeometry(2.8, QUALITY.lite ? 28 : 48, QUALITY.lite ? 20 : 32), 5, 3);
+  const mp = mantle.attributes.position;
+  for (let i = 0; i < mp.count; i++) {
+    const [x, y, z] = [mp.getX(i) / 2.8, mp.getY(i) / 2.8, mp.getZ(i) / 2.8];
+    const brow = 0.16 * Math.exp(-((y - 0.42) ** 2) / 0.02) * Math.max(0, -z);
+    const k = 1 + brow + 0.1 * (noise2(Math.abs(x) * 5 + 3, y * 5 + z * 4 + 20, 12) - 0.5) + 0.05 * Math.sin(y * 9) * Math.max(0, z);
+    mp.setXYZ(i, mp.getX(i) * k, mp.getY(i) * k, mp.getZ(i) * k);
+  }
+  mantle.computeVertexNormals();
+  tint(mantle, (x, y, z) => c.copy(plum).lerp(night, 0.25 + y * 0.2 + (noise2(x + 9, y + z * 0.7 + 9, 7) - 0.5) * 1.3).lerp(flesh, Math.max(0, -y * 0.16)));
+  const skull = new Mesh(mantle, hide());
   skull.scale.set(1, 0.8, 1.15);
   skull.castShadow = true;
   head.add(skull);
+  // Eyes with a slit like an octopus: amber that darkens towards the rim, under heavy lids.
+  const ball = tint(new SphereGeometry(0.62, 48, 32), (x, y, z) => {
+    if (z > -0.3 || (Math.abs(y) < 0.085 + 0.03 * Math.cos(x * 9) && Math.abs(x) < 0.36)) return c.set('#120a10');
+    const r = Math.hypot(x, y) / 0.55;
+    return c.set('#ffdc5a').lerp(plum, Math.max(0, r - 0.55) * 1.6).multiplyScalar(0.88 + 0.16 * Math.sin(Math.atan2(y, x) * 24));
+  });
+  const lid = tint(scaleUV(new SphereGeometry(0.74, 24, 10, 0, Math.PI * 2, 0, 1.2), 2, 0.6), (_x, y) => c.copy(night).lerp(plum, y));
   for (const s of [-1, 1]) {
-    const eye = new Mesh(new SphereGeometry(0.5, 12, 8), new MeshBasicMaterial({ color: '#ffd23f' }));
-    eye.position.set(s * 1.05, 0.7, -2.6);
-    const pupil = new Mesh(new BoxGeometry(0.14, 0.62, 0.1), new MeshBasicMaterial({ color: '#111111' }));
-    pupil.position.set(s * 1.05, 0.7, -3.08);
-    head.add(eye, pupil);
+    const eye = new Mesh(ball, new MeshBasicMaterial({ vertexColors: true }));
+    eye.position.set(s * 1.15, 0.5, -2.72);
+    eye.rotation.y = s * -0.22;
+    const brow = new Mesh(lid, skull.material);
+    brow.position.copy(eye.position);
+    brow.rotation.set(0.05, 0, s * 0.32);
+    brow.castShadow = true;
+    head.add(eye, brow);
   }
 
-  texturize(head, 1.2, 0.3, 8);
   const rising = new Group();
   rising.add(tentacles, head);
   const group = new Group();
@@ -495,10 +535,27 @@ export function createKraken() {
   let rise = 0;
   let awake = false;
   let cooldown = 0;
+  let hits = 0;
+  /** Seconds it stays down after losing a fight. */
+  let beaten = 0;
+  let flinch = 0;
 
   return {
     group,
     colliders,
+    /** A cannonball at this point would hit it. */
+    struck(x: number, z: number, y: number) {
+      return rise > 0.55 && !beaten && y < 6 && Math.hypot(x - KRAKEN.x, z - KRAKEN.z) < 5.6;
+    },
+    /** Takes a hit. True when it has had enough and sinks away. */
+    hurt() {
+      if (beaten) return false;
+      flinch = 1;
+      if (++hits < KRAKEN_HITS) return false;
+      hits = 0;
+      beaten = 75;
+      return true;
+    },
     /** 0 (asleep under the whirlpool) .. 1 (fully risen); the water shader uses it too. */
     get rise() {
       return rise;
@@ -510,10 +567,15 @@ export function createKraken() {
       const dz = boat.z - KRAKEN.z;
       const dist = Math.hypot(dx, dz);
       const wasAwake = awake;
-      awake = dist < 34 || (awake && dist < 46);
+      beaten = Math.max(0, beaten - dt);
+      flinch = Math.max(0, flinch - dt * 1.6);
+      awake = !beaten && (dist < 34 || (awake && dist < 46));
+      if (!awake && !beaten) hits = 0;
       if (awake && !wasAwake) ev.rose = true;
       rise += ((awake ? 1 : 0) - rise) * (1 - Math.exp(-(awake ? 1.2 : 0.6) * dt));
       rising.position.y = -9 * (1 - rise) + sea(KRAKEN.x, KRAKEN.z).h * 0.6 + Math.sin(t * 0.9) * 0.25;
+      rising.position.y -= Math.sin(flinch * Math.PI) * 1.6;
+      rising.rotation.z = Math.sin(flinch * 22) * flinch * 0.09;
       rising.visible = rise > 0.01;
       head.rotation.y = Math.atan2(-dx, -dz); // eyes (local -z) look at the boat
       const up = rise > 0.6;
@@ -581,7 +643,7 @@ export function createStormWall() {
   geo.setAttribute('aPlace', place);
   geo.setAttribute('aLook', look);
   geo.setAttribute('aCell', cell);
-  const uniforms = { ...UniformsUtils.clone(UniformsLib.fog), uAtlas: { value: null as Texture | null }, uFlash: { value: 0 } };
+  const uniforms = { ...UniformsUtils.clone(UniformsLib.fog), ...AIR_UNIFORMS, uAtlas: { value: null as Texture | null }, uFlash: { value: 0 } };
   const mat = new ShaderMaterial({
     uniforms,
     fog: true,
@@ -690,7 +752,7 @@ export function createStormWall() {
      * `depth` 0..1 is how far into the storm the ship is; `flash` 0..1 lights the clouds from inside.
      * `fog` is the scene fog colour, for the veil.
      */
-    update(t: number, bx: number, bz: number, depth: number, flash: number, fog: { color: Color }, camera: Camera) {
+    update(t: number, bx: number, bz: number, depth: number, flash: number, fog: { color: Color }, camera: Camera, daylight = 1) {
       const view = camera.matrixWorldInverse;
       const cam = camera.position;
       bv.set(bx, 1.2, bz).applyMatrix4(view);
@@ -698,7 +760,7 @@ export function createStormWall() {
         const a = cl.a + t * cl.drift;
         cl.dist = (Math.cos(a) * cl.r - cam.x) ** 2 + (cl.y - cam.y) ** 2 + (Math.sin(a) * cl.r - cam.z) ** 2;
       }
-      const gloom = 1 - 0.55 * depth; // pale from afar, dark once you are in it
+      const gloom = (1 - 0.55 * depth) * daylight; // pale from afar, dark once you are in it
       clouds.sort((p, q) => q.dist - p.dist); // back to front
       clouds.forEach((cl, i) => {
         const a = cl.a + t * cl.drift;

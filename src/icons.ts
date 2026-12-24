@@ -68,6 +68,32 @@ export const tentacleIcon = svg(
    <path d="M2 21.5c2 0 2-1.4 4-1.4s2 1.4 4 1.4 2-1.4 4-1.4 2 1.4 4 1.4 2-1.4 4-1.4" fill="none" stroke="#1f8f8c" stroke-width="1.8" stroke-linecap="round"/>`,
 );
 
+/** View button: behind the ship, looking north, from above. */
+export const viewIcons = {
+  chase:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5v11M12 3.5c4 1.5 5.5 5 5 9.5h-10c-.5-4.5 1-8 5-9.5z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M5.5 14.5h13l-2.5 4h-8z" fill="#c98a4b" stroke="#17394a" stroke-width="1.8" stroke-linejoin="round"/><path d="M3 21.5c2-1.5 4-1.5 6 0m6 0c2-1.5 4-1.5 6 0" fill="none" stroke="#1f8f8c" stroke-width="2" stroke-linecap="round"/></svg>',
+  sail: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#f6e7c4" stroke="#17394a" stroke-width="2"/><path d="M12 5l2.2 7H9.8z" fill="#d8432f" stroke="#17394a" stroke-width="1.4" stroke-linejoin="round"/><path d="M12 19l-2.2-7h4.4z" fill="#17394a"/></svg>',
+  chart:
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3.2" fill="#3cc6bf" stroke="#17394a" stroke-width="1.8"/></svg>',
+};
+
+/** Captain's log, camera, and the sky button (shows the time of day it skips to). */
+export const logIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v17H7.5A2.5 2.5 0 0 0 5 21.5z" fill="#b8482f" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M5 21.5A2.5 2.5 0 0 1 7.5 19H19v3H7.5" fill="#fff8ea" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M12 6l1.3 2.9 3 .3-2.3 2 .7 3-2.7-1.6-2.7 1.6.7-3-2.3-2 3-.3z" fill="#ffd23f"/></svg>`;
+export const photoIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z" fill="#f6e7c4" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.8" fill="#3cc6bf" stroke="#17394a" stroke-width="2"/></svg>`;
+const rays = '<path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.8 1.8M17.4 17.4l1.8 1.8M4.8 19.2l1.8-1.8M17.4 6.6l1.8-1.8" stroke="#17394a" stroke-width="2" stroke-linecap="round"/>';
+const lowSun = (c: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 16a7 7 0 0 1 14 0z" fill="${c}" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M2 16h20M5 20h14M12 3.5v3M4.2 7.2l2 2M19.8 7.2l-2 2" stroke="#17394a" stroke-width="2" stroke-linecap="round"/></svg>`;
+export const skyIcons = {
+  day: `<svg viewBox="0 0 24 24" aria-hidden="true">${rays}<circle cx="12" cy="12" r="4.8" fill="#ffd23f" stroke="#17394a" stroke-width="2"/></svg>`,
+  sunset: lowSun('#f27a3a'),
+  night: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 14.5A8.5 8.5 0 0 1 9.5 4.5a8.5 8.5 0 1 0 10 10z" fill="#ffe9a0" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><path d="M17 4v4M15 6h4" stroke="#17394a" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  dawn: lowSun('#ffc04a'),
+};
+
+/** Cannon with its ball (fire button). */
+export const cannonIcon = svg(
+  `<path d="M3.5 14.5 15 6.2l3.6 5L7 17.8z" fill="currentColor"/><circle cx="8" cy="17" r="4" fill="none" stroke="currentColor" stroke-width="2.2"/><circle cx="20.3" cy="5" r="2" fill="currentColor"/>`,
+);
+
 /** Draws the checkered flag on a 2D canvas (for 3D sprite labels), top-left at (x, y), height h. */
 export function drawFlag(ctx: CanvasRenderingContext2D, x: number, y: number, h: number) {
   const u = h / 24;

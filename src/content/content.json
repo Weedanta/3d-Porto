@@ -65,5 +65,14 @@
     "linkedin": "https://www.linkedin.com/in/baguswedanta/",
     "cvUrl": "https://baguswedanta.com/baguswedanta.pdf"
   },
-  "bottles": []
+  "bottles": [
+    {"id": "cachyos", "message": "I use CachyOS, by the way. Yes, I had to put it in a bottle."},
+    {"id": "harbour", "message": "Home port: Malang, Indonesia."},
+    {"id": "fast-track", "message": "I study Information Technology at Universitas Brawijaya, on the fast track from bachelor's to master's."},
+    {"id": "streak", "message": "My longest GitHub streak is 325 days."},
+    {"id": "captain-tip", "message": "Tip from an old captain: boost, then hop. It does nothing useful, but it looks good."},
+    {"id": "kraken-tip", "message": "If you read this near the whirlpool: load the cannons first."},
+    {"id": "night-tip", "message": "Sail at night and look behind you. The sea remembers where you went."},
+    {"id": "navigation", "message": "I care most about navigation that makes sense. If you got lost here, press M."}
+  ]
 }

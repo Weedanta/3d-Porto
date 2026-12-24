@@ -120,13 +120,16 @@
       .joy-base:not(.active) { transform: translate(110px, calc(100dvh * .75 - 120px)) !important; }
       .joy-base.active { opacity: 1; }
       .joy-knob { position: absolute; left: 34px; top: 34px; width: 52px; height: 52px; border-radius: 50%; background: rgba(244, 251, 246, .9); }
-      html.touch-ui #touch-buttons { display: flex; flex-direction: column; gap: 16px; position: absolute;
+      html.touch-ui #touch-buttons { display: grid; grid-template-columns: auto auto; gap: 14px; position: absolute;
         right: max(22px, env(safe-area-inset-right)); bottom: max(28px, env(safe-area-inset-bottom)); }
       .touch-btn { width: 68px; height: 68px; border-radius: 50%; border: 2px solid rgba(244, 251, 246, .6); background: rgba(16, 60, 78, .45);
         color: var(--foam); font-size: 26px; touch-action: none; backdrop-filter: blur(4px); }
       .touch-btn.pressed { background: rgba(242, 161, 58, .8); }
       html.touch-ui #btn-reset { display: block; position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 204px);
         width: 44px; height: 44px; font-size: 20px; }
+      #btn-fire { grid-column: 1; grid-row: 2; }
+      #btn-action { grid-column: 2; grid-row: 1; }
+      #btn-boost { grid-column: 2; grid-row: 2; }
       @media (min-width: 768px) and (pointer: coarse) { /* tablets: bigger, further from the edge */
         .touch-btn { width: 80px; height: 80px; }
         html.touch-ui #touch-buttons { right: 40px; bottom: 48px; gap: 22px; }
@@ -159,7 +162,7 @@
       #minimap .mm-boat { position: absolute; left: 50%; top: 50%; width: 0; height: 0; margin: -7px 0 0 -6px; border: 6px solid transparent; border-bottom: 13px solid #d8432f;
         border-top: 0; filter: drop-shadow(0 0 2px #fff); transform-origin: 6px 7px; }
       #minimap .mm-n { position: absolute; top: 5px; left: 50%; transform: translateX(-50%); font: 900 10px system-ui; color: #fff8ea; text-shadow: 0 1px 0 #17394a; }
-      #topbar { display: flex; gap: 8px; }
+      #topbar { display: grid; grid-template-columns: repeat(4, 44px); gap: 10px 8px; justify-content: end; }
       .icon-btn { position: relative; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 14px; cursor: pointer;
         background: #fff8ea; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a; transition: transform .08s, box-shadow .08s; }
       .icon-btn svg { width: 24px; height: 24px; }
@@ -168,18 +171,22 @@
       .icon-btn.off { background: #e3d6b8; }
       .icon-btn kbd { position: absolute; right: -6px; bottom: -6px; padding: 1px 5px; border-radius: 6px; background: #17394a; color: #fff8ea; font: 800 10px system-ui; }
       html.touch-ui .icon-btn kbd { display: none; }
+      html.touch-ui #btn-map { display: none; } /* the minimap opens the map */
+      .icon-btn .ib-count { position: absolute; left: -7px; top: -7px; min-width: 19px; padding: 0 4px; border-radius: 999px; background: #d8432f; color: #fff; border: 2px solid #17394a; font: 800 10.5px/15px system-ui; text-align: center; }
       @media (max-width: 640px) {
         #minimap { width: 96px; height: 96px; }
         #nameplate .np-bar { width: 84px; }
         #nameplate b { font-size: 15px; }
         #nameplate .avatar { width: 44px; height: 44px; }
         .icon-btn { width: 40px; height: 40px; border-radius: 12px; }
-        /* 2×2 under the minimap, so the row never reaches the mission card on the left */
-        #topbar { display: grid; grid-template-columns: repeat(2, 40px); gap: 8px; }
-        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 218px); }
+        /* Two columns under the minimap, so they never reach the mission card on the left */
+        #topbar { grid-template-columns: repeat(2, 40px); gap: 8px; }
+        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 266px); }
         html #race { top: calc(max(14px, env(safe-area-inset-top)) + 70px); }
       }
       html.touch-ui .hint { top: calc(max(14px, env(safe-area-inset-top)) + 150px); }
+      /* Portrait phones: the button column fills the right, so the hint sits above the joystick */
+      @media (max-width: 640px) { html.touch-ui .hint { top: auto; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 184px); max-width: 92vw; } }
       #prompt { position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%); margin: 0; padding: 10px 18px; border-radius: 999px;
         background: rgba(253, 248, 238, .95); color: #17394a; font-weight: 700; box-shadow: 0 6px 20px rgba(0, 0, 0, .18); pointer-events: none !important;
         animation: pop .25s cubic-bezier(.3, 1.6, .5, 1); }
@@ -283,6 +290,13 @@
       .map-chart .cf { fill: #fff; stroke: #17394a; stroke-width: .6; }
       .map-chart .poi { cursor: help; }
       .map-chart .hit { fill: transparent; }
+      .map-chart .place .spot { fill: #f7ecd3; fill-opacity: .9; stroke: #17394a; stroke-width: 1.1; stroke-dasharray: 2 1.4; }
+      .map-chart .place .q { font: 900 9.5px Georgia, serif; text-anchor: middle; fill: #17394a; }
+      .map-chart .place .x { stroke: #d8432f; stroke-width: 2; stroke-linecap: round; display: none; }
+      .map-chart .place.known .spot { stroke-dasharray: none; fill: #ffe9a0; }
+      .map-chart .place.known .q { display: none; }
+      .map-chart .place.known .x { display: inline; }
+      .mh-q { font: 900 22px Georgia, serif !important; }
       .map-chart .stone { fill: #9aa39a; stroke: #4f554f; stroke-width: .6; }
       .map-chart .letters { stroke: #d8432f; stroke-width: 1.4; stroke-dasharray: 1.4 .8; }
       .map-chart .raft { fill: #b07a45; stroke: #5b3a1e; stroke-width: .6; }
@@ -330,6 +344,74 @@
       }
       #storm { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s;
         background: radial-gradient(ellipse at center, transparent 35%, rgba(26, 32, 40, .55) 75%, rgba(14, 18, 24, .85)); }
+
+      /* Something new in the captain's log, or a letter from a bottle */
+      #found { position: absolute; left: 50%; bottom: max(26px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 14px;
+        width: max-content; max-width: min(440px, calc(100vw - 28px)); padding: 12px 20px 13px 14px; border-radius: 18px; background: #17394a; color: #fff8ea; cursor: pointer;
+        border: 3px solid #ffd23f; box-shadow: 0 5px 0 #0c2430, 0 16px 34px rgba(0, 0, 0, .35); }
+      #found[hidden] { display: none; }
+      #found.show { animation: found-in .55s cubic-bezier(.2, 1.5, .4, 1); }
+      @keyframes found-in { from { transform: translate(-50%, 40px) scale(.8); opacity: 0; } }
+      .fd-star { flex: none; display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: #ffd23f; color: #17394a; font: 900 25px/1 system-ui; animation: fd-spin .9s cubic-bezier(.2, 1.3, .4, 1); }
+      @keyframes fd-spin { from { transform: rotate(-200deg) scale(.2); } }
+      .fd-text { display: grid; gap: 2px; min-width: 0; }
+      .fd-text em { font: 800 11.5px system-ui; color: #ffd23f; }
+      .fd-text b { font: 900 19px/1.15 system-ui; }
+      .fd-text small { font: 500 13px/1.4 system-ui; opacity: .86; }
+      #found.letter { background: #f8ecd0; color: #4a3518; border-color: #a87b42; box-shadow: 0 5px 0 #7a5527, 0 16px 34px rgba(0, 0, 0, .3); padding: 15px 22px 17px; }
+      #found.letter em { color: #a8321f; }
+      #found.letter q { font: italic 600 17px/1.45 Georgia, serif; }
+      html.touch-ui #found { bottom: auto; top: 24%; max-width: min(330px, calc(100vw - 150px)); }
+      html.touch-ui #found small { display: none; }
+      /* Portrait phones: under the mission card, clear of the button column */
+      @media (max-width: 640px) { html.touch-ui #found { left: calc(50% - 48px); top: calc(max(14px, env(safe-area-inset-top)) + 138px); width: max-content; max-width: calc(100vw - 128px); } }
+      #panel .lg-bar { display: block; height: 9px; margin: 4px 0 16px; border-radius: 9px; background: #e3d6b8; overflow: hidden; }
+      #panel .lg-bar > i { display: block; height: 100%; background: linear-gradient(90deg, #ffd23f, #f2a13a); transform-origin: left; }
+      #panel .lg-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+      #panel .lg-list li { display: flex; gap: 12px; align-items: flex-start; margin: 0; padding: 10px 12px; border-radius: 14px; border: 2px dashed #cdbf9c; color: #5c6b73; }
+      #panel .lg-list li.got { border: 2.5px solid #17394a; background: #fff; color: #17394a; }
+      #panel .lg-list b { display: block; font: 800 15px/1.25 system-ui; }
+      #panel .lg-list small { font: 500 13px/1.4 system-ui; }
+      .lg-mark { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: #e9dfc6; font: 900 16px/1 Georgia, serif; }
+      .got .lg-mark { background: #ffd23f; }
+      #panel .lg-letter { margin: 10px 0 0; padding: 11px 14px; border-radius: 4px 14px 14px 4px; border-left: 4px solid #a87b42; background: #f8ecd0; color: #4a3518; font: italic 500 15px/1.5 Georgia, serif; }
+
+      /* Photo mode */
+      html.photo #hud > :not(#photo):not(#postcard):not(#ph-flash):not(#storm) { display: none !important; }
+      html.photo .hint-tag, html.photo .hint-ring { display: none; }
+      html.photo canvas#scene { cursor: grab; }
+      #photo[hidden], #postcard[hidden] { display: none; }
+      #photo { position: absolute; left: 0; right: 0; bottom: max(24px, env(safe-area-inset-bottom)); display: grid; justify-items: center; gap: 12px; pointer-events: none !important; }
+      .ph-tip { margin: 0; padding: 5px 13px; border-radius: 999px; background: rgba(16, 60, 78, .6); font: 600 13px system-ui; }
+      .ph-tip .touch, html.touch-ui .ph-tip .desk { display: none; }
+      html.touch-ui .ph-tip .touch { display: inline; }
+      .ph-bar { display: grid; grid-template-columns: 128px 72px 128px; gap: 14px; align-items: center; justify-items: center; pointer-events: auto; }
+      .ph-bar button { height: 44px; padding: 0 16px; border-radius: 14px; background: #fff8ea; color: #17394a; border: 2.5px solid #17394a; box-shadow: 0 4px 0 #17394a; font: 800 14px system-ui; cursor: pointer; }
+      .ph-bar button:active { transform: translateY(3px); box-shadow: 0 1px 0 #17394a; }
+      .ph-bar .ph-time { justify-self: end; }
+      .ph-bar .ph-close { justify-self: start; }
+      .ph-bar .ph-snap { width: 72px; height: 72px; padding: 0; border-radius: 50%; background: #ffd23f; }
+      .ph-snap svg { width: 36px; height: 36px; vertical-align: middle; }
+      .ph-close .ic { width: 18px; height: 18px; vertical-align: middle; }
+      #postcard { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; justify-items: center; gap: 20px; padding: 20px; background: rgba(10, 40, 55, .62); }
+      #postcard img { display: block; max-width: min(860px, 88vw); max-height: 70dvh; border-radius: 4px; transform: rotate(-1.6deg); box-shadow: 0 22px 50px rgba(0, 0, 0, .45); animation: card-in .5s cubic-bezier(.2, 1.3, .4, 1); }
+      @keyframes card-in { from { transform: rotate(7deg) scale(.7); opacity: 0; } }
+      .pc-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+      .pc-actions .btn[hidden] { display: none; }
+      #ph-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none !important; }
+      #ph-flash.go { animation: ph-flash .45s ease-out; }
+      @keyframes ph-flash { from { opacity: .95; } }
+      @media (max-height: 480px) {
+        html.touch-ui #topbar { grid-template-columns: repeat(6, 40px); }
+        html.touch-ui #corner { grid-template-columns: auto auto; align-items: start; }
+        html.touch-ui #corner #topbar { order: -1; }
+        html.touch-ui #minimap { width: 92px; height: 92px; }
+        html.touch-ui .icon-btn { width: 40px; height: 40px; }
+        html.touch-ui #btn-reset { top: calc(max(14px, env(safe-area-inset-top)) + 54px); right: calc(max(14px, env(safe-area-inset-right)) + 104px); width: 40px; height: 40px; }
+        .touch-btn { width: 60px; height: 60px; }
+        #postcard img { max-height: 62dvh; }
+      }
+      @media (prefers-reduced-motion: reduce) { #found.show, .fd-star, #postcard img, #ph-flash.go { animation: none; } }
 
       @keyframes pop-in { from { opacity: 0; transform: translateY(12px) scale(.95); } }
       #mission[hidden] { display: none; }
@@ -431,7 +513,7 @@
     <canvas id="scene" aria-label="Banyuning, a 3D sailing portfolio of Bagus Wedanta"></canvas>
     <div id="hud">
       <p class="hint" id="hint">
-        <span class="desk"><b>WASD</b> / arrows to sail · <b>Shift</b> boost · <b>R</b> reset</span>
+        <span class="desk"><b>WASD</b> / arrows to sail · <b>Shift</b> boost · <b>F</b> cannons · <b>drag</b> to look</span>
         <span class="touch">Drag left side to steer · hold <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M13.5 2 5 13.5h6L9.5 22 19 9.5h-6.2z" fill="currentColor"/></svg> to boost</span>
       </p>
     </div>

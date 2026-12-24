@@ -221,3 +221,18 @@ export interface PointerCaps {
 export function prefersTouchUI(caps: PointerCaps): boolean {
   return caps.coarse || (caps.maxTouchPoints > 0 && !caps.fine);
 }
+
+/**
+ * Joystick for the view that turns with the ship: sideways steers, up sails, pulling down brakes and reverses.
+ * An absolute stick would never settle there, because "down" keeps turning along with the camera.
+ */
+export function joystickToChase(jx: number, jy: number, boost: boolean): Controls {
+  const mag = Math.min(1, Math.hypot(jx, jy));
+  if (mag < 0.12) return { throttle: 0, steer: 0, boost: false };
+  const back = jy > 0.55;
+  return {
+    steer: clamp(-jx * 1.15, -1, 1),
+    throttle: back ? -mag : mag * (0.5 + 0.5 * Math.max(0, -jy / mag)),
+    boost: boost && !back,
+  };
+}
