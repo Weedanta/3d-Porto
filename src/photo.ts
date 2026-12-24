@@ -25,7 +25,7 @@ function postcard(source: HTMLCanvasElement) {
   const foot = Math.round(Math.min(w, h) * 0.085);
   const c = Object.assign(document.createElement('canvas'), { width: w + pad * 2, height: h + pad + foot });
   const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
+  g.fillStyle = '#f6f0e2';
   g.fillRect(0, 0, c.width, c.height);
   g.drawImage(source, pad, pad, w, h);
   g.textBaseline = 'middle';

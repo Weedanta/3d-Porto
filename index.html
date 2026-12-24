@@ -124,7 +124,7 @@
         border: 2.5px solid #cda257; background: rgba(48, 28, 12, .28); opacity: .55; transition: opacity .15s; }
       .joy-base:not(.active) { transform: translate(110px, calc(100dvh * .75 - 120px)) !important; }
       .joy-base.active { opacity: 1; }
-      .joy-knob { position: absolute; left: 34px; top: 34px; width: 52px; height: 52px; border-radius: 50%; background: radial-gradient(circle at 40% 34%, #ffffff, #e9e5da 70%); box-shadow: 0 0 0 2px #8a5f22, 0 2px 6px rgba(20, 12, 4, .5); }
+      .joy-knob { position: absolute; left: 34px; top: 34px; width: 52px; height: 52px; border-radius: 50%; background: radial-gradient(circle at 40% 34%, #fbf6ea, #ded5c0 70%); box-shadow: 0 0 0 2px #8a5f22, 0 2px 6px rgba(20, 12, 4, .5); }
       html.touch-ui #touch-buttons { display: grid; grid-template-columns: auto auto; gap: 14px; position: absolute;
         right: max(22px, env(safe-area-inset-right)); bottom: max(28px, env(safe-area-inset-bottom)); }
       .touch-btn { width: 68px; height: 68px; border-radius: 50%; border: 2.5px solid #cda257; background: rgba(48, 28, 12, .6);
@@ -285,7 +285,7 @@
       #panel .slot-ico svg { width: 32px; height: 32px; }
       #panel .slot-name { font: 700 11.5px/1.2 Georgia, serif; color: var(--ink); text-align: center; overflow-wrap: normal; hyphens: auto; }
       .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-      .btn { display: inline-block; padding: 10px 16px; border: 1.6px solid var(--line); border-radius: 14px 5px 12px 4px / 5px 12px 4px 14px; background: #fcfbf7; color: var(--ink); font: 700 15px Georgia, serif; text-decoration: none; cursor: pointer; }
+      .btn { display: inline-block; padding: 10px 16px; border: 1.6px solid var(--line); border-radius: 14px 5px 12px 4px / 5px 12px 4px 14px; background: #f4eddd; color: var(--ink); font: 700 15px Georgia, serif; text-decoration: none; cursor: pointer; }
       .btn.primary { border-color: #5e150c; background: linear-gradient(#b43a27, #8f2416); color: #fff1dc; }
       #panel .btn { font: 700 15px Georgia, serif; transition: transform .12s, background .12s; }
       #panel .btn:hover { transform: translateY(-1px); background: rgba(120, 104, 78, .14); }
@@ -449,7 +449,7 @@
       .ph-bar button:active { transform: scale(.95); }
       .ph-bar .ph-time { justify-self: end; }
       .ph-bar .ph-close { justify-self: start; }
-      .ph-bar .ph-snap { width: 74px; height: 74px; padding: 0; border: 0; border-image: none; border-radius: 50%; background: radial-gradient(circle, #fcfbf7 0 58%, rgba(70, 42, 10, .8) 60% 62%, transparent 63%), var(--brass); box-shadow: 0 4px 10px rgba(20, 12, 4, .5); }
+      .ph-bar .ph-snap { width: 74px; height: 74px; padding: 0; border: 0; border-image: none; border-radius: 50%; background: radial-gradient(circle, #f4eddd 0 58%, rgba(70, 42, 10, .8) 60% 62%, transparent 63%), var(--brass); box-shadow: 0 4px 10px rgba(20, 12, 4, .5); }
       .ph-snap svg { width: 36px; height: 36px; vertical-align: middle; }
       .ph-close .ic { width: 18px; height: 18px; vertical-align: middle; }
       #postcard { position: absolute; inset: 0; z-index: 4; display: grid; place-content: center; justify-items: center; gap: 20px; padding: 20px; background: rgba(18, 24, 28, .62); }
@@ -520,14 +520,14 @@
       .hint-tag.out { opacity: 0; }
       @keyframes hint-pop { 0% { transform: rotate(-12deg) scale(.3); opacity: 0; } 70% { transform: rotate(3deg) scale(1.08); } 100% { transform: rotate(-2.5deg) scale(1); } }
       @keyframes hint-bob { 50% { transform: rotate(-1deg) translateY(-4px); } }
-      .hint-tag::before { content: ''; position: absolute; left: calc(var(--tail, 50%) - 10px); width: 20px; height: 13px; background: #dedad0; clip-path: polygon(0 0, 100% 0, 46% 100%); }
+      .hint-tag::before { content: ''; position: absolute; left: calc(var(--tail, 50%) - 10px); width: 20px; height: 13px; background: #d8cfba; clip-path: polygon(0 0, 100% 0, 46% 100%); }
       .hint-tag[data-side="below"]::before { top: -11px; transform: scaleY(-1); }
       .hint-tag[data-side="above"]::before { bottom: -11px; }
       .hint-tag[data-side="none"]::before { display: none; }
       .hint-badge { flex: none; display: flex; gap: 4px; }
-      .hint-badge kbd { display: grid; place-items: center; min-width: 38px; height: 38px; padding: 0 6px; border: 1.6px solid var(--ink); border-radius: 9px 5px 8px 4px / 5px 8px 4px 9px; background: #ffffff; box-shadow: 0 2.5px 0 rgba(58, 35, 18, .75); color: var(--ink); font: 400 22px/1 var(--type); }
+      .hint-badge kbd { display: grid; place-items: center; min-width: 38px; height: 38px; padding: 0 6px; border: 1.6px solid var(--ink); border-radius: 9px 5px 8px 4px / 5px 8px 4px 9px; background: #fbf7ec; box-shadow: 0 2.5px 0 rgba(58, 35, 18, .75); color: var(--ink); font: 400 22px/1 var(--type); }
       .hint-badge kbd.wide { font-size: 17px; padding: 0 10px; }
-      .hint-badge .hint-icon { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: radial-gradient(circle, #fcfbf7 0 60%, transparent 62%), var(--brass); box-shadow: 0 2px 4px rgba(50, 24, 6, .5); font: 400 22px var(--type); --ic-gap: #fcfbf7; }
+      .hint-badge .hint-icon { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; background: radial-gradient(circle, #f4eddd 0 60%, transparent 62%), var(--brass); box-shadow: 0 2px 4px rgba(50, 24, 6, .5); font: 400 22px var(--type); --ic-gap: #f4eddd; }
       .hint-icon svg { width: 27px; height: 27px; }
       .hint-words { display: grid; gap: 2px; min-width: 0; }
       .hint-words b { font: 400 23px/1.05 var(--type); }
@@ -564,7 +564,7 @@
       .ask-card h2 { margin: 0; font: 400 38px/1 var(--type); }
       .ask-time { font: 400 42px/1 var(--type); color: var(--red); }
       .ask-card label { font: 400 16px Georgia, serif; }
-      .ask-card input { width: 100%; padding: 11px 14px; border: 1.6px solid var(--line); border-radius: 14px 5px 12px 4px / 5px 12px 4px 14px; background: #ffffff; color: var(--ink); font: 400 22px var(--type); text-align: center; }
+      .ask-card input { width: 100%; padding: 11px 14px; border: 1.6px solid var(--line); border-radius: 14px 5px 12px 4px / 5px 12px 4px 14px; background: #fbf7ec; color: var(--ink); font: 400 22px var(--type); text-align: center; }
       .ask-card input:focus { outline: 2.5px solid var(--red); outline-offset: 2px; }
       .ask-count { margin-top: -4px; font: 400 13px Georgia, serif; color: var(--ink-2); }
       .ask-actions { display: flex; gap: 10px; width: 100%; margin-top: 6px; }
