@@ -1,6 +1,6 @@
 /**
  * Mirror image of the islands, the monument and the ship in the sea (full version only). A second camera below the
- * water draws the objects on REFLECT_LAYER into a small texture every other frame; the sea shader bends it with its waves.
+ * water draws the objects on REFLECT_LAYER into a small texture (game.ts: every other frame); the sea shader bends it with its waves.
  */
 import { Camera, LinearFilter, Matrix4, PerspectiveCamera, Plane, SRGBColorSpace, Vector3, Vector4, WebGLRenderTarget, type Object3D, type Scene, type WebGLRenderer } from 'three';
 
@@ -22,14 +22,12 @@ export function createReflection(height = 440) {
   const clip = new Vector4();
   const q = new Vector4();
   const bias = new Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
-  let frame = 0;
 
   return {
     texture: target.texture,
     /** World position on the sea → texture coordinates (projective). */
     matrix,
     render(renderer: WebGLRenderer, scene: Scene, camera: PerspectiveCamera) {
-      if (frame++ % 2) return;
       const w = Math.round(height * camera.aspect);
       if (target.width !== w) target.setSize(w, height);
       camera.updateMatrixWorld();

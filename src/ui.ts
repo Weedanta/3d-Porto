@@ -5,7 +5,7 @@
 import { chartSvg, compassSvg, isPlace, placeHint, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
 import { DISCOVERIES, type CaptainLog } from './discoveries';
 import { anchorIcon, cannonIcon, closeIcon, downIcon, extIcon, flagIcon, fullIcon, logIcon, mapIcon, menuIcon } from './icons';
-import { Parchment, treasureMap } from './parchment';
+import { layOutScraps, Parchment, treasureMap } from './parchment';
 import { skillInventory } from './skills';
 import { cleanName, fetchLeaderboard, leaderboardOnline, NAME_MAX, playerName, setPlayerName } from './leaderboard';
 import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, RACE_BOARD, type Marker, type PlaceId, type RaceId, type ZoneId } from './layout';
@@ -20,14 +20,14 @@ const islandPaths = () =>
     return `<path class="map-beach" d="M${pts.join('L')}Z"/>`;
   }).join('');
 
-const chestIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1H3z" fill="#e0553a"/><path d="M3 11h18v8H3z" fill="#b8482f"/><path d="M3 11h18v2H3z" fill="#ffd23f"/><rect x="10" y="10" width="4" height="5" rx="1" fill="#ffd23f" stroke="#17394a" stroke-width="1.2"/><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v9H3z" fill="none" stroke="#17394a" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+const chestIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1H3z" fill="#e0553a"/><path d="M3 11h18v8H3z" fill="#b8482f"/><path d="M3 11h18v2H3z" fill="#ffd23f"/><rect x="10" y="10" width="4" height="5" rx="1" fill="#ffd23f" stroke="#3a2312" stroke-width="1.2"/><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v9H3z" fill="none" stroke="#3a2312" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 const compassMini = `<svg viewBox="-12 -12 24 24" aria-hidden="true"><circle r="10" fill="none" stroke="currentColor" stroke-width="2"/><path d="M0-8L2.6 0L0 8L-2.6 0Z" fill="currentColor"/><path d="M0-8L2.6 0H-2.6Z" fill="#d8432f"/></svg>`;
-const isleIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="17" rx="9" ry="3.5" fill="#f1dba6" stroke="#17394a" stroke-width="1.5"/><path d="M12 16V8" stroke="#8a5a2b" stroke-width="2" stroke-linecap="round"/><path d="M12 8c-2-2.5-5-2.5-7-1 2.5 0 4.5.5 7 1zm0 0c2-2.5 5-2.5 7-1-2.5 0-4.5.5-7 1zm0 0c-1-3-.5-5 1.5-6.5C12 4 12 6 12 8z" fill="#3e9a4e" stroke="#17394a" stroke-width="1" stroke-linejoin="round"/></svg>`;
+const isleIcon = `<svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="17" rx="9" ry="3.5" fill="#f1dba6" stroke="#3a2312" stroke-width="1.5"/><path d="M12 16V8" stroke="#8a5a2b" stroke-width="2" stroke-linecap="round"/><path d="M12 8c-2-2.5-5-2.5-7-1 2.5 0 4.5.5 7 1zm0 0c2-2.5 5-2.5 7-1-2.5 0-4.5.5-7 1zm0 0c-1-3-.5-5 1.5-6.5C12 4 12 6 12 8z" fill="#3e9a4e" stroke="#3a2312" stroke-width="1" stroke-linejoin="round"/></svg>`;
 const poiIcon: Record<PoiId, string> = {
-  kraken: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20c0-6 2-14 7-14s7 8 7 14" fill="#7a4fb0" stroke="#17394a" stroke-width="1.5"/><path d="M5 20c-2 0-3-2-2-3m16 3c2 0 3-2 2-3M9 20v2m6-2v2" fill="none" stroke="#17394a" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.5" cy="12" r="1.6" fill="#ffd23f"/><circle cx="14.5" cy="12" r="1.6" fill="#ffd23f"/></svg>`,
-  monument: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="12" width="18" height="7" rx="1.5" fill="#9aa39a" stroke="#17394a" stroke-width="1.5"/><path d="M6 12V7h3v5m3 0V5h3v7m3 0V8h-2" fill="none" stroke="#d8432f" stroke-width="2" stroke-linejoin="round"/></svg>`,
+  kraken: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20c0-6 2-14 7-14s7 8 7 14" fill="#7a4fb0" stroke="#3a2312" stroke-width="1.5"/><path d="M5 20c-2 0-3-2-2-3m16 3c2 0 3-2 2-3M9 20v2m6-2v2" fill="none" stroke="#3a2312" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.5" cy="12" r="1.6" fill="#ffd23f"/><circle cx="14.5" cy="12" r="1.6" fill="#ffd23f"/></svg>`,
+  monument: `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="12" width="18" height="7" rx="1.5" fill="#9aa39a" stroke="#3a2312" stroke-width="1.5"/><path d="M6 12V7h3v5m3 0V5h3v7m3 0V8h-2" fill="none" stroke="#d8432f" stroke-width="2" stroke-linejoin="round"/></svg>`,
   office: flagIcon,
-  edge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14q3-3 6 0t6 0 6 0 4 0M2 19q3-3 6 0t6 0 6 0 4 0" fill="none" stroke="#17394a" stroke-width="2" stroke-linecap="round"/><path d="M12 3v7m0 0l-3-3m3 3l3-3" fill="none" stroke="#d8432f" stroke-width="2" stroke-linecap="round"/></svg>`,
+  edge: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14q3-3 6 0t6 0 6 0 4 0M2 19q3-3 6 0t6 0 6 0 4 0" fill="none" stroke="#3a2312" stroke-width="2" stroke-linecap="round"/><path d="M12 3v7m0 0l-3-3m3 3l3-3" fill="none" stroke="#d8432f" stroke-width="2" stroke-linecap="round"/></svg>`,
 };
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -119,6 +119,7 @@ export class UI {
   }
 
   constructor(hud: HTMLElement, private opts: UIOptions) {
+    layOutScraps();
     const pct = (v: number) => `${50 + (v / WORLD_RADIUS) * 50}%`;
     hud.insertAdjacentHTML(
       'beforeend',
@@ -127,7 +128,7 @@ export class UI {
            <img src="/img/profile-256.webp" alt="" width="48" height="48" decoding="async" />
          </button>
          <span class="np-text" aria-label="Treasures found">
-           <b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1H3z" fill="#e0553a"/><path d="M3 11h18v8H3z" fill="#b8482f"/><path d="M3 11h18v2H3z" fill="#ffd23f"/><rect x="10" y="10" width="4" height="5" rx="1" fill="#ffd23f" stroke="#17394a" stroke-width="1.2"/><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v9H3z" fill="none" stroke="#17394a" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="np-count">0</span><span class="np-total">/${this.total}</span></b>
+           <b><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v1H3z" fill="#e0553a"/><path d="M3 11h18v8H3z" fill="#b8482f"/><path d="M3 11h18v2H3z" fill="#ffd23f"/><rect x="10" y="10" width="4" height="5" rx="1" fill="#ffd23f" stroke="#3a2312" stroke-width="1.2"/><path d="M3 10a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v9H3z" fill="none" stroke="#3a2312" stroke-width="1.6" stroke-linejoin="round"/></svg><span class="np-count">0</span><span class="np-total">/${this.total}</span></b>
            <small>treasures found</small><i class="np-bar"><i></i></i>
          </span>
        </div>
@@ -143,7 +144,7 @@ export class UI {
          <nav id="topbar" aria-label="Game menu">
            <button id="btn-map" class="icon-btn" type="button" aria-haspopup="dialog" title="Map (M)" data-label="Map">${mapIcon}<kbd>M</kbd></button>
            <button id="btn-log" class="icon-btn" type="button" aria-haspopup="dialog" title="Captain's log (L)" data-label="Captain's log">${logIcon}<i class="ib-count" aria-hidden="true"></i><kbd>L</kbd></button>
-           <a id="btn-classic" class="icon-btn" href="https://baguswedanta.com" rel="noopener" title="Classic site" aria-label="Classic site" data-label="Classic site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10v18H5z" fill="#c98a4b" stroke="#17394a" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#17394a"/><path d="M15 12h6m-3-3 3 3-3 3" stroke="#17394a" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+           <a id="btn-classic" class="icon-btn" href="https://baguswedanta.com" rel="noopener" title="Classic site" aria-label="Classic site" data-label="Classic site"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10v18H5z" fill="#c98a4b" stroke="#3a2312" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="1.3" fill="#3a2312"/><path d="M15 12h6m-3-3 3 3-3 3" stroke="#3a2312" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
          </nav>
        </div>
        <div id="found" role="status" hidden></div>
@@ -172,6 +173,7 @@ export class UI {
     this.body = this.panel.querySelector('.panel-body')!;
     this.paper = new Parchment(this.panel);
     this.map = hud.querySelector('#map')!;
+    new Parchment(this.map.querySelector('.map-card')!).show('sea chart');
     this.you = hud.querySelector('.map-you')!;
     this.prompt = hud.querySelector('#prompt')!;
 
@@ -360,6 +362,7 @@ export class UI {
         <div class="ask-actions"><button type="button" class="ask-no">No thanks</button><button type="submit" class="ask-yes">Add me!</button></div>
       </form>`;
     document.body.append(wrap);
+    new Parchment(wrap.querySelector<HTMLElement>('.ask-card')!).show(course);
     const input = wrap.querySelector<HTMLInputElement>('input')!;
     const yes = wrap.querySelector<HTMLButtonElement>('.ask-yes')!;
     const count = wrap.querySelector<HTMLElement>('.ask-count')!;

@@ -56,6 +56,7 @@ async function run() {
     const css = 'html.promo #nameplate,html.promo #corner,html.promo #prompt,html.promo #hint,html.promo #touch,html.promo .touch{display:none!important}';
     document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
     document.documentElement.classList.add('promo', 'sailing');
+    hud.inert = false;
     game.start();
     boot.remove();
     return;
@@ -64,6 +65,7 @@ async function run() {
   await waitForFirstInput();
 
   document.documentElement.classList.add('sailing');
+  hud.inert = false;
   game.start();
   setTimeout(() => boot.remove(), 1500);
   // First visit: game-style button prompts (tour.ts) take over from the controls hint.

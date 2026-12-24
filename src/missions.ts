@@ -49,7 +49,7 @@ export function buildMissions(markers: readonly Marker[]): Mission[] {
 /** Screen angle (radians, 0 = up/north, clockwise) from (x, z) to (tx, tz). `view` is how far the camera is turned. */
 export const bearing = (x: number, z: number, tx: number, tz: number, view = 0) => Math.atan2(tx - x, -(tz - z)) + view;
 
-const flag = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4" stroke="#17394a" stroke-width="2.2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4L17 12H5z" fill="#d8432f" stroke="#17394a" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+const flag = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4" stroke="#3a2312" stroke-width="2.2" stroke-linecap="round"/><path d="M5 4h12l-2.5 4L17 12H5z" fill="#d8432f" stroke="#3a2312" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const arrow = `<svg class="ms-arrow" viewBox="-6 -6 12 12" aria-hidden="true"><path d="M0-5L4 4L0 2L-4 4Z" fill="currentColor"/></svg>`;
 
 export class Missions {

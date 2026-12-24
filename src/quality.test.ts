@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FULL, LITE, pickQuality, ResolutionGovernor } from './quality';
+import { FramePacer, FULL, LITE, pickQuality, ResolutionGovernor } from './quality';
 
 describe('pickQuality', () => {
   it('gives touch devices the light version and desktops the full one', () => {
@@ -43,4 +43,37 @@ describe('ResolutionGovernor', () => {
     for (let i = 0; i < 16; i++) expect(g.sample(0.1)).toBeNull();
     for (let i = 0; i < 600; i++) expect(g.sample(1 / 60)).toBeNull();
   });
+});
+
+describe('FramePacer', () => {
+  /** A screen of `hz` with frames that take `work` ms: the gaps between the frames that were drawn. */
+  const gaps = (hz: number, work: (i: number) => number, seconds: number) => {
+    const p = new FramePacer();
+    const out: number[] = [];
+    const period = 1000 / hz;
+    let drawn = 0;
+    for (let tick = 0, i = 0; tick * period < seconds * 1000; ) {
+      const now = 5000 + tick * period;
+      const due = p.due(now);
+      if (due) {
+        out.push(now - drawn);
+        drawn = now;
+      }
+      tick += due ? Math.max(1, Math.ceil(work(i++) / period)) : 1; // a long frame misses refreshes
+    }
+    return { pacer: p, last: out.slice(-100) };
+  };
+  it('draws every refresh of a normal screen', () => {
+    const { pacer, last } = gaps(60, () => 8, 10);
+    expect(pacer.every).toBe(1);
+    expect(Math.max(...last)).toBeLessThan(17);
+  });
+  it('uses all of a 144 Hz screen when it can', () => expect(gaps(144, () => 4, 10).pacer.every).toBe(1));
+  it('does not chase 300 Hz', () => expect(gaps(300, () => 2, 10).pacer.every).toBe(2));
+  it('settles on an even pace when frames keep coming late', () => {
+    const { pacer, last } = gaps(144, (i) => (i % 3 ? 5 : 9), 12);
+    expect(pacer.every).toBe(2);
+    expect(Math.max(...last) - Math.min(...last)).toBeLessThan(0.1);
+  });
+  it('never halves a 60 Hz screen', () => expect(gaps(60, () => 20, 20).pacer.every).toBe(1));
 });
