@@ -13,7 +13,7 @@ export interface PhotoHooks {
   onClose(): void;
 }
 
-const SITE = 'sail.baguswedanta.com';
+const SITE = 'play.baguswedanta.com';
 
 /** The picture with a paper border and a caption, like a postcard. */
 function postcard(source: HTMLCanvasElement) {
