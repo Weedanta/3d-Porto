@@ -147,7 +147,7 @@ function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: str
   g.shadowColor = 'rgba(12, 22, 34, .5)';
   g.shadowBlur = (k < 1 ? 9 : 20) * ratio;
   g.shadowOffsetY = (k < 1 ? 3 : 7) * ratio;
-  g.fillStyle = '#ffffff';
+  g.fillStyle = '#fbf6ea';
   g.fill(torn);
   g.restore();
 
@@ -158,9 +158,9 @@ function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: str
   g.stroke(torn);
   g.clip(face);
   const base = g.createLinearGradient(0, 0, w, h);
-  base.addColorStop(0, '#ffffff');
-  base.addColorStop(0.5, '#fdfcf9');
-  base.addColorStop(1, '#f8f6f0');
+  base.addColorStop(0, '#f6f0e2');
+  base.addColorStop(0.5, '#f3ecdc');
+  base.addColorStop(1, '#ede5d2');
   g.fillStyle = base;
   g.fillRect(0, 0, w, h);
 
