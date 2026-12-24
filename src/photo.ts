@@ -25,15 +25,15 @@ function postcard(source: HTMLCanvasElement) {
   const foot = Math.round(Math.min(w, h) * 0.085);
   const c = Object.assign(document.createElement('canvas'), { width: w + pad * 2, height: h + pad + foot });
   const g = c.getContext('2d')!;
-  g.fillStyle = '#fffaf0';
+  g.fillStyle = '#f3e6c6';
   g.fillRect(0, 0, c.width, c.height);
   g.drawImage(source, pad, pad, w, h);
   g.textBaseline = 'middle';
   const y = pad + h + foot / 2;
-  g.fillStyle = '#17394a';
+  g.fillStyle = '#3a2312';
   g.font = `italic 700 ${Math.round(foot * 0.4)}px Georgia, serif`;
   g.fillText('Greetings from Banyuning', pad, y);
-  g.fillStyle = '#6b8590';
+  g.fillStyle = '#7a5a34';
   g.font = `600 ${Math.round(foot * 0.26)}px system-ui, sans-serif`;
   g.textAlign = 'right';
   g.fillText(SITE, pad + w, y);

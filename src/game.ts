@@ -67,8 +67,8 @@ import {
   type ZoneId,
 } from './layout';
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider, wrapAngle } from './sim';
-import { QUALITY, ResolutionGovernor } from './quality';
-import { paintedSteel } from './surfaces';
+import { FramePacer, QUALITY, ResolutionGovernor } from './quality';
+import { paintedSteel, surfacesReady } from './surfaces';
 import { loadChartFont } from './parchment';
 import { UI } from './ui';
 import { buildMissions, Missions, type MissionCtx, type MissionMode } from './missions';
@@ -248,7 +248,7 @@ function fitLabel(label: Sprite, eye: Vector3, full: number) {
   if (label.visible) label.scale.copy(label.userData.size as Vector3).multiplyScalar(MathUtils.clamp(eye.distanceTo(label.position) / full, 0.2, 1));
 }
 
-const LABEL_FONT = '700 64px system-ui, sans-serif';
+const LABEL_FONT = "700 66px 'Palatino Linotype', Palatino, Georgia, serif";
 
 function labelTexture(text: string, flag = false) {
   const c = document.createElement('canvas');
@@ -297,6 +297,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   const renderer = new WebGLRenderer({ canvas, antialias: dpr < 2, powerPreference: 'high-performance' });
   renderer.setPixelRatio(dpr);
   renderer.setSize(innerWidth, innerHeight, false);
+  renderer.debug.checkShaderErrors = new URLSearchParams(location.search).has('debug'); // asking for errors makes the page wait
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
 
@@ -624,7 +625,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   soundBtn.id = 'btn-sound';
   soundBtn.className = 'icon-btn';
   const renderSound = () => {
-    soundBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12" fill="none" stroke="#17394a" stroke-width="2.2" stroke-linejoin="round"/><circle cx="6.5" cy="17.5" r="3" fill="#f2a13a" stroke="#17394a" stroke-width="2"/><circle cx="17.5" cy="15" r="3" fill="#f2a13a" stroke="#17394a" stroke-width="2"/>${sound.muted ? '<path d="M3 3l18 18" stroke="#d8432f" stroke-width="2.6" stroke-linecap="round"/>' : ''}</svg>`;
+    soundBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12" fill="none" stroke="#3a2312" stroke-width="2.2" stroke-linejoin="round"/><circle cx="6.5" cy="17.5" r="3" fill="#f2a13a" stroke="#3a2312" stroke-width="2"/><circle cx="17.5" cy="15" r="3" fill="#f2a13a" stroke="#3a2312" stroke-width="2"/>${sound.muted ? '<path d="M3 3l18 18" stroke="#d8432f" stroke-width="2.6" stroke-linecap="round"/>' : ''}</svg>`;
     soundBtn.classList.toggle('off', sound.muted);
     soundBtn.setAttribute('aria-pressed', String(!sound.muted));
     soundBtn.title = sound.muted ? 'Turn music on' : 'Turn music off';
@@ -843,7 +844,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   const debug = params.has('debug');
   // Lets testers move the boat and art-direct shots (the share poster) from the console.
-  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins, __renderer: renderer, __scene: scene, __camera: camera, __daytime: daytime, __rig: rig, __places: places, __cannons: cannons, __log: log });
+  if (debug) Object.assign(window, { __boat: boat, __dolphins: dolphins, __renderer: renderer, __scene: scene, __camera: camera, __daytime: daytime, __rig: rig, __places: places, __cannons: cannons, __log: log, __ui: ui });
   const fpsEl = debug ? hud.appendChild(Object.assign(document.createElement('div'), { id: 'fps' })) : null;
   let frames = 0;
   let fpsTime = 0;
@@ -929,11 +930,11 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   };
   const revealRing = new Mesh(
     softRing(0.93),
-    new MeshBasicMaterial({ vertexColors: true, color: '#fff6dc', transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+    new MeshBasicMaterial({ vertexColors: true, color: '#fff6dc', transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false, side: DoubleSide, forceSinglePass: true }),
   );
   const revealGlow = new Mesh(
     softRing(0.84),
-    new MeshBasicMaterial({ vertexColors: true, color: '#7fe8e0', transparent: true, opacity: 0.12, blending: AdditiveBlending, depthWrite: false, side: DoubleSide }),
+    new MeshBasicMaterial({ vertexColors: true, color: '#7fe8e0', transparent: true, opacity: 0.12, blending: AdditiveBlending, depthWrite: false, side: DoubleSide, forceSinglePass: true }),
   );
   revealRing.renderOrder = revealGlow.renderOrder = 5;
   scene.add(revealGlow, revealRing);
@@ -974,11 +975,22 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
   };
 
+  // The ship moves in fixed steps of 1/60 s, but screens refresh at 60, 144 or 300 Hz. Everything is drawn at a pose
+  // between the last two steps; without that the sea seems to stutter past, however fast the game runs.
+  const pose = () => ({ x: boat.x, z: boat.z, heading: boat.heading });
+  let stepFrom = pose();
+  let stepTo = pose();
+  let shown = pose();
+
   const update = (dt: number) => {
     time += dt;
     acc += dt;
     let impact = 0;
+    // Back from the drawn pose to the real one, unless something else has moved the ship since.
+    if (boat.x === shown.x && boat.z === shown.z && boat.heading === shown.heading) Object.assign(boat, stepTo);
+    else stepFrom = pose();
     while (acc >= FIXED_DT) {
+      stepFrom = pose();
       stepBoat(boat, sinking ? NO_CONTROLS : promoCtl ? promoCtl(boat, time) : input.controls(rig.view === 'chase' ? null : wrapAngle(boat.heading - rig.yaw)), FIXED_DT);
       impact = Math.max(impact, collideBoat(boat, colliders, Infinity));
       if (ui.openKey || photo.open) {
@@ -990,6 +1002,12 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       }
       acc -= FIXED_DT;
     }
+    stepTo = pose();
+    const between = acc / FIXED_DT;
+    boat.x = stepFrom.x + (stepTo.x - stepFrom.x) * between;
+    boat.z = stepFrom.z + (stepTo.z - stepFrom.z) * between;
+    boat.heading = stepFrom.heading + wrapAngle(stepTo.heading - stepFrom.heading) * between;
+    shown = pose();
     if (running && !sinking && !promo) {
       missionCtx.openKey = ui.openKey;
       const done = missions.update(missionCtx, boat, rig.yaw);
@@ -1072,7 +1090,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       const g = RACES[race.course].gates;
       const gate = race.next === 0 ? g.length : race.next;
       const best = race.best[race.course];
-      raceHud.innerHTML = `<span>${RACES[race.course].name}</span><b>${fmt(race.time)}</b><span>Gate ${gate}/${g.length}</span>${best ? `<span>Best ${fmt(best)}</span>` : ''}`;
+      raceHud.innerHTML = `<span>${RACES[race.course].name}</span><b>${[...fmt(race.time)].map((d) => (d > '/' && d < ':' ? `<i>${d}</i>` : d)).join('')}</b><span>Gate ${gate}/${g.length}</span>${best ? `<span>Best ${fmt(best)}</span>` : ''}`;
     }
     for (const c of courses) c.update(time, sea, race);
     for (const { sign, g } of startSigns) sign.visible = !racing && revealed(g.x, g.z) && Math.hypot(g.x - boat.x, g.z - boat.z) < 45;
@@ -1346,12 +1364,14 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
 
   const allLabels = [...markerLabels, ...zoneLabels, ...startSigns.map((s) => s.sign), raceBoardLabel];
 
-  // Shadows are half the work of a frame: the light version redraws them every second one and skips small parts.
+  // Shadows and the mirror image are half the work of a frame, so they take turns: one frame redraws the shadows, the
+  // next one the reflection. The light version has no mirror and skips the shadows of small parts.
   renderer.shadowMap.autoUpdate = false;
   let drawn = 0;
   const draw = () => {
-    renderer.shadowMap.needsUpdate = drawn++ % QUALITY.shadowEvery === 0;
-    mirror?.render(renderer, scene, camera);
+    renderer.shadowMap.needsUpdate = drawn % QUALITY.shadowEvery === 0;
+    if (drawn % 2 || !drawn) mirror?.render(renderer, scene, camera);
+    drawn++;
     renderer.render(scene, camera);
   };
   if (QUALITY.lite) {
@@ -1364,15 +1384,17 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       if (mesh.geometry.boundingSphere!.radius * mesh.getWorldScale(size).x < 0.6) mesh.castShadow = false;
     });
   }
-  const governor = QUALITY.lite ? new ResolutionGovernor(dpr, Math.min(dpr, QUALITY.minDpr)) : null;
+  const governor = new ResolutionGovernor(dpr, Math.min(dpr, QUALITY.minDpr));
+  const pacer = new FramePacer();
 
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
+    if (!pacer.due(now)) return;
     const dt = Math.min((now - last) / 1000, 0.1); // clamp after hitches/tab switches
     last = now;
     update(dt);
     draw();
-    const ratio = running ? governor?.sample(dt) : null;
+    const ratio = running ? governor.sample(dt) : null;
     if (ratio) renderer.setPixelRatio((dpr = ratio));
     if (fpsEl) {
       frames++;
@@ -1394,12 +1416,27 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
   });
 
-  // Warm up shaders and draw one frame now so the start does not stutter.
+  // Get everything ready while the loading bar is up: compile the shaders, then draw the whole world once, hidden and
+  // far away things too. Whatever is left for later would freeze the picture right after setting sail.
   update(0);
-  renderer.compile(scene, camera);
+  await surfacesReady(2000); // a texture that comes later has its shaders made all over again
+  const compiled = renderer.compileAsync(scene, camera);
+  if (!promo) sound.prepare(); // while the graphics driver is busy
+  await compiled;
+  onProgress(0.94);
+  await new Promise((r) => setTimeout(r, 0));
+  const skipped: { o: Object3D; visible: boolean; culled: boolean }[] = [];
+  scene.traverse((o) => {
+    if (o.visible && !o.frustumCulled) return;
+    skipped.push({ o, visible: o.visible, culled: o.frustumCulled });
+    o.visible = true;
+    o.frustumCulled = false;
+  });
   draw();
+  for (const { o, visible, culled } of skipped) Object.assign(o, { visible, frustumCulled: culled });
   applyReveal(0); // hide the world: only the small ship in its ring shows until the start
   onProgress(1);
+  loadChartFont(); // while the start screen waits: swapping it in later would redraw every card under sail
   // Render the waiting scene right away (the ship bobs in its ring behind the start prompt).
   last = performance.now();
   if (!promo) raf = requestAnimationFrame(frame);
@@ -1441,7 +1478,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       loadLeaders();
       input.enabled = true;
       ui.enabled = true;
-      loadChartFont();
       if (!promo) sound.start();
       revealT = 0;
       if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);

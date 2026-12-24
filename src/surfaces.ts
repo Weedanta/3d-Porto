@@ -1,7 +1,7 @@
 /**
  * Surface textures baked in Blender (scripts/blender/bake_textures.py): tileable colour and normal maps.
- * The game never waits for them: every material starts with its canvas texture, and swaps to the baked maps
- * once both images have arrived. If they fail to load, the canvas version simply stays.
+ * Every material starts with its canvas texture, and swaps to the baked maps once both images have arrived. The game
+ * waits for them only a moment (surfacesReady). If they fail to load, the canvas version simply stays.
  */
 import { DoubleSide, MeshLambertMaterial, RepeatWrapping, SRGBColorSpace, TextureLoader, type Texture } from 'three';
 
@@ -42,6 +42,12 @@ export function loadSurface(name: SurfaceName): Promise<Surface> {
     cache.set(name, s);
   }
   return s;
+}
+
+/** Resolves once every surface asked for so far is on its materials, or after `patience` ms on a slow connection. */
+export async function surfacesReady(patience: number) {
+  await Promise.race([Promise.allSettled(cache.values()), new Promise((r) => setTimeout(r, patience))]);
+  await new Promise((r) => setTimeout(r, 0)); // the materials take them over right after
 }
 
 export interface SurfaceOptions {

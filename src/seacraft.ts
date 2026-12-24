@@ -2,13 +2,13 @@
  * Things afloat, modelled up close: the jukung with its fisherman, the barrels, the drifting bottles and the whale.
  * They wear the same baked textures as the ship (craft.ts, surfaces.ts).
  */
-import { Color, CylinderGeometry, Group, Mesh, MeshLambertMaterial, MeshPhongMaterial, SphereGeometry, TorusGeometry, Vector3, type BufferGeometry, type Material } from 'three';
+import { Color, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshPhongMaterial, SphereGeometry, TorusGeometry, Vector3, type BufferGeometry, type Material } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { bamboo, board, closeSeam, driftwood, fin, hide, hoop, horn, iron, lashing, linen, loft, mirrored, paintedWood, pole, scaleUV, tint, tube, turned, V } from './craft';
 import { mergeStatic } from './merge';
 import { QUALITY } from './quality';
 import { cloth, dress } from './surfaces';
-import { lit, materials, noise2, shadows } from './world';
+import { lit, noise2, shadows } from './world';
 
 const lerp = (a: number, b: number, k: number) => a + (b - a) * k;
 const clamp = (x: number) => Math.min(1, Math.max(0, x));
@@ -176,7 +176,7 @@ export function jukungModel(clothTime: { value: number }) {
   g.add(basket, heap);
   const dark = '#2a2c30';
   g.add(...pole([V(0, 0.45, 2.55), V(0, 1.3, 2.6), V(0, 1.42, 2.78)], 0.02, 0.8, cane, { sides: 5, steps: 6 }));
-  const lantern = lit(new Mesh(scaleUV(new CylinderGeometry(0.06, 0.07, 0.16, 10), 1, 1), materials().flame), { color: '#ffb04a', size: 1.7, power: 0.95 });
+  const lantern = lit(new Mesh(scaleUV(new CylinderGeometry(0.06, 0.07, 0.16, 10), 1, 1), new MeshBasicMaterial({ color: '#ffb347' })), { color: '#ffb04a', size: 1.7, power: 0.95 });
   lantern.position.set(0, 1.18, 2.8);
   const cap = solid(smooth(turned([[0.085, 0.08], [0.1, 0.085], [0.05, 0.14], [0.02, 0.17], [0.0, 0.2]], 10, 1)), fabric, dark);
   const foot = solid(smooth(turned([[0.0, -0.11], [0.09, -0.11], [0.09, -0.08], [0, -0.08]], 10, 1)), fabric, dark);

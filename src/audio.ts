@@ -52,12 +52,24 @@ export class Soundtrack {
     this.muted = stored === 'off';
   }
 
-  start() {
+  /** Opens the sound device and builds the mixer. Takes a moment, so it is done while loading; silent until `start`. */
+  prepare() {
     if (this.ctx) return;
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;
     const ctx = (this.ctx = new AC());
     this.init(ctx, 1.2);
+  }
+
+  start() {
+    this.prepare();
+    const ctx = this.ctx as AudioContext | null;
+    if (!ctx) return;
+    // Browsers only let sound play after a click or key press. This is one, but some want to see another.
+    const wake = () => void ctx.resume();
+    wake();
+    addEventListener('pointerdown', wake, { once: true });
+    addEventListener('keydown', wake, { once: true });
     window.setInterval(() => this.schedule(), 25);
   }
 

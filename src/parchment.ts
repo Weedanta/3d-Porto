@@ -1,5 +1,5 @@
 /**
- * The content panel as a torn sheet of an old sea chart. The paper is painted on a canvas at the size of the panel
+ * The game's paper: panels and cards as torn sheets of an old sea chart. The paper is painted on a canvas at the size of the panel
  * (torn fibres, stains, folds), so the edge stays sharp at every size and nothing has to be downloaded for it.
  * `treasureMap` draws the chart at the end of a panel: the real islands, a dashed course and an X on this place.
  */
@@ -11,11 +11,14 @@ const PAD = 30;
 const TILE = 256;
 
 let fontAsked = false;
-/** Old printing type for the headings (IM Fell English, SIL OFL). Fetched once sailing starts, not during loading. */
+/**
+ * Old printing type for the headings (IM Fell English, SIL OFL). Fetched once the game has loaded, so it holds nothing up.
+ * Its own figures are left out: the 0 and 1 read as letters, so counts and times come from the next font in the stack.
+ */
 export function loadChartFont() {
   if (fontAsked || typeof FontFace === 'undefined') return;
   fontAsked = true;
-  new FontFace('IM Fell English', `url(${fellUrl})`, { display: 'swap' }).load().then(
+  new FontFace('IM Fell English', `url(${fellUrl})`, { display: 'swap', unicodeRange: 'U+20-2F, U+3A-FF, U+2000-20CF' }).load().then(
     (f) => document.fonts.add(f),
     () => {}, // the serif fallback stays
   );
@@ -107,18 +110,18 @@ function tornSide(length: number, rand: () => number) {
 }
 
 /** Closed outline of the torn sheet, pushed `inset` further in with its own small wobble. */
-function outline(w: number, h: number, sides: ((s: number) => number)[], corners: number[], inset: number, rand: () => number) {
+function outline(w: number, h: number, sides: ((s: number) => number)[], corners: number[], inset: number, rand: () => number, k = 1) {
   const p = new Path2D();
   let wob = 0;
   const lens = [w, h, w, h];
   for (let side = 0; side < 4; side++) {
     const len = lens[side];
     const [from, to] = [corners[side], len - corners[(side + 1) % 4]];
-    const n = Math.round((to - from) / 2.2);
+    const n = Math.round((to - from) / (2.2 * k));
     for (let i = 0; i <= n; i++) {
       const s = from + (i / n) * (to - from);
       wob += (rand() - 0.5) * 0.9 - wob * 0.12;
-      const d = sides[side](s) + (inset ? Math.max(0.4, inset + wob * 1.6) : 0);
+      const d = (sides[side](s / k) + (inset ? Math.max(0.4, inset + wob * 1.6) : 0)) * k;
       const [x, y] = side === 0 ? [s, d] : side === 1 ? [w - d, s] : side === 2 ? [w - s, h - d] : [d, h - s];
       if (side || i) p.lineTo(x, y);
       else p.moveTo(x, y);
@@ -129,6 +132,133 @@ function outline(w: number, h: number, sides: ((s: number) => number)[], corners
 }
 
 const hash = (s: string) => [...s].reduce((a, c) => Math.imul(a ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0;
+
+/** Paints one torn sheet of w x h. `k` below 1 makes a scrap: finer tears, a tighter burnt rim, no folds or stains. */
+function paintSheet(g: CanvasRenderingContext2D, w: number, h: number, seed: string, ratio: number, k = 1) {
+  tiles ??= makeTiles();
+  const rand = rng(hash(seed));
+  const sides = [w, h, w, h].map((len) => tornSide(len / k, rand));
+  const corners = Array.from({ length: 4 }, () => (11 + rand() * 9) * k); // worn off, always past the deepest tear beside them
+  const torn = outline(w, h, sides, corners, 0, rand, k);
+  const face = outline(w, h, sides, corners, 2.4, rand, k);
+
+  // The sheet and its shadow. The pale rim is the inside of the paper, bare where it was torn.
+  g.save();
+  g.shadowColor = 'rgba(12, 22, 34, .5)';
+  g.shadowBlur = (k < 1 ? 9 : 20) * ratio;
+  g.shadowOffsetY = (k < 1 ? 3 : 7) * ratio;
+  g.fillStyle = '#f3e4bf';
+  g.fill(torn);
+  g.restore();
+
+  g.save();
+  g.clip(torn);
+  g.lineWidth = 1.4;
+  g.strokeStyle = 'rgba(96, 58, 20, .55)';
+  g.stroke(torn);
+  g.clip(face);
+  const base = g.createLinearGradient(0, 0, w, h);
+  base.addColorStop(0, '#ecd8a8');
+  base.addColorStop(0.5, '#e8d09b');
+  base.addColorStop(1, '#dfc388');
+  g.fillStyle = base;
+  g.fillRect(0, 0, w, h);
+
+  const pattern = (tile: HTMLCanvasElement, scale: number) => {
+    const p = g.createPattern(tile, 'repeat')!;
+    p.setTransform(new DOMMatrix().translate(rand() * 200, rand() * 200).scale(scale));
+    g.fillStyle = p;
+    g.fillRect(0, 0, w, h);
+  };
+  pattern(tiles.blotch, 2.6);
+  pattern(tiles.grain, 0.8);
+
+  if (k === 1) {
+    stains(g, w, h, rand);
+    folds(g, w, h, rand);
+  }
+
+  // Handled for centuries: browned towards the edge, nearly burnt at the rim
+  for (const [width, alpha] of [[84, 0.05], [58, 0.06], [36, 0.08], [20, 0.11], [10, 0.16], [4, 0.24]]) {
+    g.lineWidth = width * (k < 1 ? k * 0.9 : 1);
+    g.strokeStyle = `rgba(112, 62, 16, ${alpha})`;
+    g.stroke(face);
+  }
+  g.restore();
+}
+
+/** Damp marks with a darker rim, and the ring of somebody's cup. */
+function stains(g: CanvasRenderingContext2D, w: number, h: number, rand: () => number) {
+  for (let i = 0; i < 3; i++) {
+    const r = 34 + rand() * 60;
+    const [x, y] = [rand() < 0.5 ? rand() * 40 : w - rand() * 40, rand() * h];
+    const s = g.createRadialGradient(x, y, r * 0.2, x, y, r);
+    s.addColorStop(0, 'rgba(120, 72, 24, .05)');
+    s.addColorStop(0.86, 'rgba(120, 72, 24, .1)');
+    s.addColorStop(0.95, 'rgba(110, 62, 18, .2)');
+    s.addColorStop(1, 'rgba(110, 62, 18, 0)');
+    g.fillStyle = s;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  const [x, y, r] = [w * (0.62 + rand() * 0.25), h * (0.55 + rand() * 0.3), 34 + rand() * 8];
+  for (let i = 0; i < 5; i++) {
+    const a = rand() * 6.28;
+    g.lineWidth = 0.8 + rand() * 2.2;
+    g.strokeStyle = `rgba(112, 60, 18, ${0.05 + rand() * 0.07})`;
+    g.beginPath();
+    g.arc(x + rand() * 1.5, y + rand() * 1.5, r + rand() * 1.5, a, a + 2.5 + rand() * 3);
+    g.stroke();
+  }
+}
+
+/** It was folded to fit a pocket: every fold has a lit side, a shaded side and a worn line between. */
+function folds(g: CanvasRenderingContext2D, w: number, h: number, rand: () => number) {
+  const fold = (x0: number, y0: number, x1: number, y1: number) => {
+    const upright = x0 === x1 || Math.abs(x1 - x0) < Math.abs(y1 - y0);
+    const at = upright ? (x0 + x1) / 2 : (y0 + y1) / 2;
+    const s = upright ? g.createLinearGradient(at - 20, 0, at + 20, 0) : g.createLinearGradient(0, at - 20, 0, at + 20);
+    s.addColorStop(0, 'rgba(96, 56, 18, 0)');
+    s.addColorStop(0.49, 'rgba(96, 56, 18, .13)');
+    s.addColorStop(0.51, 'rgba(255, 248, 222, .3)');
+    s.addColorStop(1, 'rgba(255, 248, 222, 0)');
+    g.fillStyle = s;
+    if (upright) g.fillRect(at - 20, 0, 40, h);
+    else g.fillRect(0, at - 20, w, 40);
+    g.lineWidth = 0.8;
+    g.strokeStyle = 'rgba(255, 249, 228, .4)';
+    g.setLineDash([26, 3, 9, 5, 40, 2]);
+    g.beginPath();
+    g.moveTo(x0, y0);
+    g.lineTo(x1, y1);
+    g.stroke();
+    g.setLineDash([]);
+  };
+  const rows = Math.max(1, Math.round(h / 300));
+  for (let i = 1; i <= rows; i++) {
+    const y = (h * i) / (rows + 1) + (rand() - 0.5) * 14;
+    fold(0, y, w, y + (rand() - 0.5) * 2);
+  }
+  const x = w * (0.48 + rand() * 0.06);
+  fold(x, 0, x + (rand() - 0.5) * 2, h);
+}
+
+/** Scraps for the small cards: an image CSS stretches from the middle (border-image), so the torn edge keeps its size. */
+const SCRAPS = { scrap: [260, 58], sheet: [230, 190], tag: [46, 46], tag2: [46, 46] } as const;
+const SCRAP_PAD = 14;
+
+/** Sets --scrap, --sheet, --tag and --tag2 to freshly torn pieces of paper. index.html slices them at 34px, 14px of it shadow. */
+export function layOutScraps() {
+  for (const [name, [w, h]] of Object.entries(SCRAPS)) {
+    const c = document.createElement('canvas');
+    c.width = (w + SCRAP_PAD * 2) * 2;
+    c.height = (h + SCRAP_PAD * 2) * 2;
+    const g = c.getContext('2d')!;
+    g.scale(2, 2);
+    g.translate(SCRAP_PAD, SCRAP_PAD);
+    paintSheet(g, w, h, name, 2, name.startsWith('tag') ? 0.26 : 0.36);
+    document.documentElement.style.setProperty(`--${name}`, `url(${c.toDataURL()})`);
+  }
+}
 
 /** Keeps a torn sheet behind `panel`, repainted whenever its size changes. Each `seed` tears differently. */
 export class Parchment {
@@ -155,7 +285,6 @@ export class Parchment {
     const state = `${this.seed}|${w}|${h}|${ratio}`;
     if (!w || !h || state === this.painted) return;
     this.painted = state;
-    tiles ??= makeTiles();
     const { canvas } = this;
     canvas.width = Math.round((w + PAD * 2) * ratio);
     canvas.height = Math.round((h + PAD * 2) * ratio);
@@ -165,108 +294,7 @@ export class Parchment {
     g.scale(ratio, ratio);
     g.translate(PAD, PAD);
 
-    const rand = rng(hash(this.seed));
-    const sides = [w, h, w, h].map((len) => tornSide(len, rand));
-    const corners = Array.from({ length: 4 }, () => 11 + rand() * 9); // worn off, always past the deepest tear beside them
-    const torn = outline(w, h, sides, corners, 0, rand);
-    const face = outline(w, h, sides, corners, 2.4, rand);
-
-    // The sheet and its shadow. The pale rim is the inside of the paper, bare where it was torn.
-    g.save();
-    g.shadowColor = 'rgba(12, 22, 34, .5)';
-    g.shadowBlur = 20 * ratio;
-    g.shadowOffsetY = 7 * ratio;
-    g.fillStyle = '#f3e4bf';
-    g.fill(torn);
-    g.restore();
-
-    g.save();
-    g.clip(torn);
-    g.lineWidth = 1.4;
-    g.strokeStyle = 'rgba(96, 58, 20, .55)';
-    g.stroke(torn);
-    g.clip(face);
-    const base = g.createLinearGradient(0, 0, w, h);
-    base.addColorStop(0, '#ecd8a8');
-    base.addColorStop(0.5, '#e8d09b');
-    base.addColorStop(1, '#dfc388');
-    g.fillStyle = base;
-    g.fillRect(0, 0, w, h);
-
-    const pattern = (tile: HTMLCanvasElement, scale: number) => {
-      const p = g.createPattern(tile, 'repeat')!;
-      p.setTransform(new DOMMatrix().translate(rand() * 200, rand() * 200).scale(scale));
-      g.fillStyle = p;
-      g.fillRect(0, 0, w, h);
-    };
-    pattern(tiles.blotch, 2.6);
-    pattern(tiles.grain, 0.8);
-
-    this.stains(g, w, h, rand);
-    this.folds(g, w, h, rand);
-
-    // Handled for centuries: browned towards the edge, nearly burnt at the rim
-    for (const [width, alpha] of [[84, 0.05], [58, 0.06], [36, 0.08], [20, 0.11], [10, 0.16], [4, 0.24]]) {
-      g.lineWidth = width;
-      g.strokeStyle = `rgba(112, 62, 16, ${alpha})`;
-      g.stroke(face);
-    }
-    g.restore();
-  }
-
-  /** Damp marks with a darker rim, and the ring of somebody's cup. */
-  private stains(g: CanvasRenderingContext2D, w: number, h: number, rand: () => number) {
-    for (let i = 0; i < 3; i++) {
-      const r = 34 + rand() * 60;
-      const [x, y] = [rand() < 0.5 ? rand() * 40 : w - rand() * 40, rand() * h];
-      const s = g.createRadialGradient(x, y, r * 0.2, x, y, r);
-      s.addColorStop(0, 'rgba(120, 72, 24, .05)');
-      s.addColorStop(0.86, 'rgba(120, 72, 24, .1)');
-      s.addColorStop(0.95, 'rgba(110, 62, 18, .2)');
-      s.addColorStop(1, 'rgba(110, 62, 18, 0)');
-      g.fillStyle = s;
-      g.fillRect(x - r, y - r, r * 2, r * 2);
-    }
-    const [x, y, r] = [w * (0.62 + rand() * 0.25), h * (0.55 + rand() * 0.3), 34 + rand() * 8];
-    for (let i = 0; i < 5; i++) {
-      const a = rand() * 6.28;
-      g.lineWidth = 0.8 + rand() * 2.2;
-      g.strokeStyle = `rgba(112, 60, 18, ${0.05 + rand() * 0.07})`;
-      g.beginPath();
-      g.arc(x + rand() * 1.5, y + rand() * 1.5, r + rand() * 1.5, a, a + 2.5 + rand() * 3);
-      g.stroke();
-    }
-  }
-
-  /** It was folded to fit a pocket: every fold has a lit side, a shaded side and a worn line between. */
-  private folds(g: CanvasRenderingContext2D, w: number, h: number, rand: () => number) {
-    const fold = (x0: number, y0: number, x1: number, y1: number) => {
-      const upright = x0 === x1 || Math.abs(x1 - x0) < Math.abs(y1 - y0);
-      const at = upright ? (x0 + x1) / 2 : (y0 + y1) / 2;
-      const s = upright ? g.createLinearGradient(at - 20, 0, at + 20, 0) : g.createLinearGradient(0, at - 20, 0, at + 20);
-      s.addColorStop(0, 'rgba(96, 56, 18, 0)');
-      s.addColorStop(0.49, 'rgba(96, 56, 18, .13)');
-      s.addColorStop(0.51, 'rgba(255, 248, 222, .3)');
-      s.addColorStop(1, 'rgba(255, 248, 222, 0)');
-      g.fillStyle = s;
-      if (upright) g.fillRect(at - 20, 0, 40, h);
-      else g.fillRect(0, at - 20, w, 40);
-      g.lineWidth = 0.8;
-      g.strokeStyle = 'rgba(255, 249, 228, .4)';
-      g.setLineDash([26, 3, 9, 5, 40, 2]);
-      g.beginPath();
-      g.moveTo(x0, y0);
-      g.lineTo(x1, y1);
-      g.stroke();
-      g.setLineDash([]);
-    };
-    const rows = Math.max(1, Math.round(h / 300));
-    for (let i = 1; i <= rows; i++) {
-      const y = (h * i) / (rows + 1) + (rand() - 0.5) * 14;
-      fold(0, y, w, y + (rand() - 0.5) * 2);
-    }
-    const x = w * (0.48 + rand() * 0.06);
-    fold(x, 0, x + (rand() - 0.5) * 2, h);
+    paintSheet(g, w, h, this.seed, ratio);
   }
 }
 
