@@ -5,9 +5,10 @@
 import { chartSvg, compassSvg, isPlace, placeHint, POI_HINTS, ZONE_HINTS, zoneReach, type MapFeatures, type PoiId } from './chart';
 import { DISCOVERIES, type CaptainLog } from './discoveries';
 import { anchorIcon, cannonIcon, closeIcon, downIcon, extIcon, flagIcon, fullIcon, logIcon, mapIcon, menuIcon } from './icons';
+import { Parchment, treasureMap } from './parchment';
 import { skillInventory } from './skills';
 import { cleanName, fetchLeaderboard, leaderboardOnline, NAME_MAX, playerName, setPlayerName } from './leaderboard';
-import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, type Marker, type PlaceId, type RaceId, type ZoneId } from './layout';
+import { content, ISLAND_SHAPES, RACE_IDS, RACES, SHAPE_SAMPLES, WORLD_RADIUS, ZONES, RACE_BOARD, type Marker, type PlaceId, type RaceId, type ZoneId } from './layout';
 
 /** SVG path of every island outline, in a -WORLD_RADIUS..WORLD_RADIUS viewBox (the map matches the world). */
 const islandPaths = () =>
@@ -70,7 +71,7 @@ function render(m: Marker): string {
       return `<h2 id="panel-title">Achievements</h2>
         <ul>${c.achievements.map((a) => `<li><b>${esc(a.title)}</b><br><span class="muted">${esc(a.issuer)}${a.year ? ` · ${a.year}` : ''}</span>${a.url ? ` · ${ext(a.url, 'Certificate', 'link')}` : ''}</li>`).join('')}</ul>
         <h3>GitHub</h3>
-        <p class="stats"><span><b>${c.github.contributionsLastYear.toLocaleString('en')}</b> contributions last year</span><span><b>${c.github.longestStreak}</b>-day longest streak</span></p>`;
+        <p class="stats"><span><b>${c.github.contributionsLastYear.toLocaleString('en')}</b> contributions last year</span><span><b>${c.github.longestStreak}</b> days, longest streak</span></p>`;
     case 'contact':
       return `<h2 id="panel-title">Let's work together</h2>
         <p class="lead">Open to development, system analysis, or hybrid roles.</p>
@@ -101,6 +102,8 @@ export interface UIOptions {
 
 export class UI {
   private panel: HTMLElement;
+  /** The torn sheet behind the panel. */
+  private paper: Parchment;
   private body: HTMLElement;
   private map: HTMLElement;
   private you: HTMLElement;
@@ -147,7 +150,7 @@ export class UI {
        <p id="prompt" aria-live="polite" hidden></p>
        <aside id="panel" role="dialog" aria-modal="true" aria-labelledby="panel-title" hidden>
          <button class="close" type="button" aria-label="Close">${closeIcon}</button>
-         <div class="panel-body"></div>
+         <div class="panel-body" tabindex="0"></div>
        </aside>
        <div id="map" role="dialog" aria-modal="true" aria-label="Map and fast travel" hidden>
          <div class="map-card">
@@ -167,6 +170,7 @@ export class UI {
     });
     this.panel = hud.querySelector('#panel')!;
     this.body = this.panel.querySelector('.panel-body')!;
+    this.paper = new Parchment(this.panel);
     this.map = hud.querySelector('#map')!;
     this.you = hud.querySelector('.map-you')!;
     this.prompt = hud.querySelector('#prompt')!;
@@ -207,7 +211,7 @@ export class UI {
 
   openPanel(m: Marker) {
     this.markExplored(m.key);
-    this.show(m.key, render(m));
+    this.show(m.key, render(m), m);
   }
 
   /** The race office on the Mini-games island: pick one of the two courses. */
@@ -233,6 +237,7 @@ export class UI {
          <div class="lb-tabs" role="tablist">${RACE_IDS.map((id) => `<button type="button" role="tab" data-lb="${id}" aria-selected="${id === this.lbCourse}">${esc(RACES[id].name)}</button>`).join('')}</div>
          <ol class="lb-list" aria-live="polite"></ol>
        </section>`,
+      RACE_BOARD,
     );
     void this.loadBoard(this.lbCourse);
   }
@@ -398,17 +403,19 @@ export class UI {
     else this.lbCourse = course;
   }
 
-  private show(key: string, html: string) {
+  /** `spot`: where this is, for the X on the chart at the end. */
+  private show(key: string, html: string, spot?: { x: number; z: number }) {
     if (this.mapOpen) this.toggleMap(false);
     this.lastFocus = document.activeElement;
     this.openKey = key;
-    this.body.innerHTML = html;
+    this.body.innerHTML = `<div class="panel-text">${html}</div>${treasureMap(spot)}`;
     this.body.scrollTop = 0;
     this.panel.hidden = false;
+    this.paper.show(key);
     this.panel.classList.remove('show');
     void this.panel.offsetWidth; // restart the slide-in transition
     this.panel.classList.add('show');
-    this.panel.querySelector<HTMLElement>('.close')!.focus({ preventScroll: true });
+    this.body.focus({ preventScroll: true }); // so the arrow keys and Page Down scroll the sheet
   }
 
   closePanel() {

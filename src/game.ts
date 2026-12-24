@@ -69,6 +69,7 @@ import {
 import { BOAT, boatVelocity, collideBoat, createBoat, FIXED_DT, isOverboard, shoveBoat, stepBoat, type BlobCollider, type CircleCollider, wrapAngle } from './sim';
 import { QUALITY, ResolutionGovernor } from './quality';
 import { paintedSteel } from './surfaces';
+import { loadChartFont } from './parchment';
 import { UI } from './ui';
 import { buildMissions, Missions, type MissionCtx, type MissionMode } from './missions';
 import { fetchLeaderboard, leaderboardOnline, shortName, submitTime } from './leaderboard';
@@ -1440,6 +1441,7 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
       loadLeaders();
       input.enabled = true;
       ui.enabled = true;
+      loadChartFont();
       if (!promo) sound.start();
       revealT = 0;
       if (deepLink) setTimeout(() => openPanel(deepLink, false), 1600);

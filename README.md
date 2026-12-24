@@ -104,6 +104,7 @@ src/fun.ts          race gates, dolphins, kraken, race office
 src/sim.ts          boat physics and collisions
 src/layout.ts       content types, island map, marker and race layout
 src/ui.ts           panels, map, HUD
+src/parchment.ts    torn chart paper behind the panels, treasure map drawing
 src/input.ts        keyboard, joystick and touch buttons
 src/audio.ts        generative music and sound effects
 src/fullscreen.ts   full screen, turned sideways on phones
