@@ -173,7 +173,6 @@ export class UI {
     this.body = this.panel.querySelector('.panel-body')!;
     this.paper = new Parchment(this.panel);
     this.map = hud.querySelector('#map')!;
-    new Parchment(this.map.querySelector('.map-card')!).show('sea chart');
     this.you = hud.querySelector('.map-you')!;
     this.prompt = hud.querySelector('#prompt')!;
 

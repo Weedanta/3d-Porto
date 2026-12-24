@@ -126,18 +126,8 @@ function stormClouds() {
 
 export function chartSvg(m: MapFeatures) {
   const R = WORLD_RADIUS;
-  // Rhumb lines: courses fanning out from three wind roses, as on any chart of the time
-  const grid = [[0, 0], [-88, 78], [92, -84]].flatMap(([x, y], k) =>
-    Array.from({ length: k ? 16 : 32 }, (_, i) => {
-      const a = (i / (k ? 16 : 32)) * Math.PI * 2;
-      return `M${x},${y}L${f(x + Math.cos(a) * R * 2)},${f(y + Math.sin(a) * R * 2)}`;
-    }),
-  );
-  // Degree scale around the rim: black and white bars between two lines
-  const bars = Array.from({ length: 36 }, (_, i) => {
-    const [a, b] = [i / 36, (i + 0.5) / 36].map((t) => t * Math.PI * 2);
-    return `M${f(Math.cos(a) * (R - 2.2))},${f(Math.sin(a) * (R - 2.2))}A${R - 2.2},${R - 2.2} 0 0 1 ${f(Math.cos(b) * (R - 2.2))},${f(Math.sin(b) * (R - 2.2))}`;
-  }).join('');
+  const grid: string[] = [];
+  for (let v = -120; v <= 120; v += 40) grid.push(`M${v},${-R}V${R}M${-R},${v}H${R}`);
 
   const routes = RACE_IDS.map((id) => {
     const pts = RACES[id].gates.map((g) => `${f(g.x)},${f(g.z)}`).join(' ');
@@ -152,7 +142,7 @@ export function chartSvg(m: MapFeatures) {
 
   const isles = ZONES.map(
     (z) => `<g class="isle" data-zone="${z.id}">
-      <path class="coast" d="${blob(z, 1, 3)}"/><path class="coast" d="${blob(z, 1, 1.6)}"/><path class="sand" d="${blob(z, 1)}"/>
+      <path class="sand" d="${blob(z, 1)}"/>
       <path class="grass" d="${blob(z, 0.74)}"/>
       <path class="hill" d="${blob(z, 0.4)}"/>
       ${palms(z)}
@@ -187,8 +177,8 @@ export function chartSvg(m: MapFeatures) {
 
   return `<svg class="map-chart" viewBox="${-R} ${-R} ${R * 2} ${R * 2}" aria-hidden="true">
     <defs>
-      <radialGradient id="mc-sea"><stop offset="0" stop-color="#7fae9f" stop-opacity=".34"/><stop offset=".7" stop-color="#5f9a92" stop-opacity=".42"/><stop offset="1" stop-color="#45777a" stop-opacity=".55"/></radialGradient>
-      <pattern id="mc-waves" width="18" height="12" patternUnits="userSpaceOnUse"><path d="M1 7q4-4 8 0t8 0" fill="none" stroke="#3d5c58" stroke-opacity=".24" stroke-width=".7"/></pattern>
+      <radialGradient id="mc-sea"><stop offset="0" stop-color="#58cbc8"/><stop offset=".6" stop-color="#2a8fa6"/><stop offset="1" stop-color="#175c77"/></radialGradient>
+      <pattern id="mc-waves" width="18" height="12" patternUnits="userSpaceOnUse"><path d="M1 7q4-4 8 0t8 0" fill="none" stroke="#fff" stroke-opacity=".13" stroke-width="1"/></pattern>
       <clipPath id="mc-clip"><circle r="${R}"/></clipPath>
       <filter id="mc-rough" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".09" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="4.5"/></filter>
     </defs>
@@ -205,7 +195,6 @@ export function chartSvg(m: MapFeatures) {
       ${places}
       ${buoys}
     </g>
-    <g class="scale"><circle r="${R - 0.6}"/><circle r="${R - 3.8}"/><path d="${bars}"/></g>
   </svg>`;
 }
 
@@ -220,7 +209,7 @@ export const compassSvg = (() => {
   const point = (deg: number, len: number, wid: number, dark: string, light: string) =>
     `<g transform="rotate(${deg})"><path d="M0-${len}L${wid} 0H0Z" fill="${light}"/><path d="M0-${len}L-${wid} 0H0Z" fill="${dark}"/></g>`;
   const minor = [45, 135, 225, 315].map((d) => point(d, 10, 2.4, '#8a6a3c', '#d9b77a')).join('');
-  const major = [90, 180, 270].map((d) => point(d, 14.5, 3.4, '#3a2312', '#8a6a44')).join('');
+  const major = [90, 180, 270].map((d) => point(d, 14.5, 3.4, '#17394a', '#3f6f84')).join('');
   return `<svg class="map-compass" viewBox="-28 -28 56 56" aria-hidden="true">
   <circle r="26" fill="#f7ecd3" stroke="#8a6a3c" stroke-width="1.6"/>
   <circle r="23.5" fill="none" stroke="#c9a66b" stroke-width="1"/>
@@ -228,7 +217,7 @@ export const compassSvg = (() => {
   <circle r="11.5" fill="none" stroke="#c9a66b" stroke-width=".7" stroke-dasharray="1.5 1.5"/>
   ${minor}${major}${point(0, 15.5, 3.8, '#a8321f', '#e25a3c')}
   <circle r="2.6" fill="#f2c14e" stroke="#8a6a3c" stroke-width=".8"/>
-  <g font-size="6.5" font-weight="800" text-anchor="middle" font-family="Georgia, serif" fill="#3a2312">
+  <g font-size="6.5" font-weight="800" text-anchor="middle" font-family="Georgia, serif" fill="#17394a">
     <text y="-16.4" fill="#a8321f">N</text><text x="19" y="2.3">E</text><text y="21" >S</text><text x="-19" y="2.3">W</text>
   </g>
 </svg>`;
