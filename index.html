@@ -67,38 +67,64 @@
       * { box-sizing: border-box; }
       html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: var(--sea); }
       body { font: 500 15px/1.4 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: var(--foam); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
-      canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; touch-action: none;
-        opacity: 0; transition: opacity .9s ease-out; }
-      html.loaded canvas#scene { opacity: 1; }
+      canvas#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; z-index: 1; touch-action: none; transition: opacity .9s ease-out; }
       html.fading canvas#scene { opacity: 0; }
 
-      /* Boot: just a ring filling up on the sea colour (Bruno-style). Once the scene is ready the 3D view shows through
-         and only the start prompt stays on top; the reveal itself happens in 3D (game.ts). */
-      #boot { position: fixed; inset: 0; z-index: 0; display: grid; place-items: center; background: var(--sea); transition: background .9s; }
-      html.loaded #boot { z-index: 3; background: transparent; pointer-events: none; }
+      /* Boot: the sea chart of Banyuning, with a little ship sailing its dashed course to the X as the game loads (voyage.ts).
+         Then the sheet tears in two over the waiting 3D ship and only the start prompt stays on top. */
+      #boot { --u: min(100vh / 230, 100vw / 202); position: fixed; inset: 0; z-index: 3; overflow: hidden; background: #f6f0e2; } /* --u: one unit of the chart */
+      html.loaded #boot { background: transparent; pointer-events: none; }
       html.sailing #boot { opacity: 0; transition: opacity .6s; }
-      .loader { width: 92px; height: 92px; transform: rotate(-90deg); transition: opacity .5s, transform .5s; }
-      .loader circle { fill: none; stroke-width: 3; }
-      .loader .track { stroke: rgba(244, 251, 246, .15); }
-      .loader .fill { stroke: var(--foam); stroke-linecap: round; stroke-dasharray: 276.5; stroke-dashoffset: 262; transition: stroke-dashoffset .35s ease-out; }
-      html.loaded .loader { opacity: 0; transform: rotate(-90deg) scale(1.6); }
-      #boot .bottom { position: absolute; left: 0; right: 0; bottom: max(14vh, env(safe-area-inset-bottom)); display: grid; justify-items: center; gap: 12px; }
-      #boot-text { margin: 0; font: 600 12px system-ui; letter-spacing: .3em; text-transform: uppercase; color: var(--foam); opacity: .7; text-shadow: 0 1px 6px rgba(0, 0, 0, .35); }
-      #boot.ready #boot-text { opacity: 1; font-size: 13px; animation: blink 1.6s ease-in-out infinite; }
-      @keyframes blink { 50% { opacity: .45; } }
+      .sheet, .sheet .face, .sheet .bare { position: absolute; inset: 0; }
+      .sheet { will-change: transform; transform-origin: 50% 118%; }
+      .sheet .face { overflow: hidden; background: #f6f0e2; }
+      /* 0, 0 of the chart lies where the 3D ship waits */
+      .sheet img { position: absolute; left: 50%; top: 60%; width: calc(var(--u) * 600); height: calc(var(--u) * 485); max-width: none; margin: calc(var(--u) * -290) 0 0 calc(var(--u) * -300); opacity: 0; transition: opacity .7s ease-out; }
+      /* Pulp and pocket folds. The middle one is where it will tear. */
+      .sheet .face::after { content: ''; position: absolute; inset: 0; background:
+        linear-gradient(90deg, transparent calc(50% - 22px), rgba(90, 76, 52, .11) calc(50% - 1px), rgba(255, 255, 255, .45) calc(50% + 1px), transparent calc(50% + 22px)),
+        linear-gradient(transparent calc(48% - 22px), rgba(90, 76, 52, .08) calc(48% - 1px), rgba(255, 255, 255, .4) calc(48% + 1px), transparent calc(48% + 22px)),
+        radial-gradient(farthest-corner, transparent 66%, rgba(110, 88, 54, .13)),
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='260'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .36 0 0 0 0 .3 0 0 0 0 .2 0 0 0 -.62 .37'/%3E%3C/filter%3E%3Crect width='260' height='260' filter='url(%23g)'/%3E%3C/svg%3E"); }
+      /* The border every sea chart has: degrees in black and white between two thin lines, bare paper around it */
+      .neatline { --deg: clamp(26px, 5vmin, 54px); --w: clamp(4px, .8vmin, 7px); position: absolute; inset: clamp(9px, 1.7vmin, 18px); border: 1.3px solid #33241a; box-shadow: 0 0 0 30px #f6f0e2; background:
+        repeating-linear-gradient(90deg, #33241a 0 var(--deg), #f6f0e2 0 calc(var(--deg) * 2)) 0 0 / 100% var(--w), repeating-linear-gradient(90deg, #33241a 0 var(--deg), #f6f0e2 0 calc(var(--deg) * 2)) 0 100% / 100% var(--w),
+        repeating-linear-gradient(#33241a 0 var(--deg), #f6f0e2 0 calc(var(--deg) * 2)) 0 0 / var(--w) 100%, repeating-linear-gradient(#33241a 0 var(--deg), #f6f0e2 0 calc(var(--deg) * 2)) 100% 0 / var(--w) 100%; background-repeat: no-repeat; opacity: .82; }
+      .neatline::after { content: ''; position: absolute; inset: var(--w); border: 1.3px solid #33241a; }
+      .course i { position: absolute; left: 50%; top: 60%; width: calc(var(--u) * 2.7); height: calc(var(--u) * .78); margin: calc(var(--u) * -.39) 0 0 calc(var(--u) * -1.35); border-radius: 45% 55% 50% 50% / 60% 45% 55% 40%; background: #a8321f; opacity: 0; }
+      .boat { position: absolute; left: 50%; top: 60%; width: 0; height: 0; transform: translate(calc(var(--u) * -73), calc(var(--u) * 6)); }
+      .boat svg { position: absolute; left: calc(var(--u) * -14); bottom: calc(var(--u) * -3.4); width: calc(var(--u) * 28); height: auto; overflow: visible; transform-origin: 50% 88%; animation: swell 2.6s ease-in-out infinite; }
+      @keyframes swell { 0%, 100% { transform: rotate(-3deg); } 50% { transform: translateY(-4%) rotate(3.5deg); } }
+      /* The tear: bare paper along the edge of both halves, and the shadow they throw on the sea */
+      .sheet .bare { background: #fffdf6; visibility: hidden; }
+      .sheet.torn .bare { visibility: visible; }
+      .sheet.torn::before { content: ''; position: absolute; top: 0; bottom: 0; left: 50%; width: 46px; background: linear-gradient(90deg, rgba(8, 26, 38, .5), transparent); }
+      .sheet.torn.right::before { left: auto; right: 50%; transform: scaleX(-1); }
+
+      /* Nothing to read while loading (the text is there for screen readers); then the prompt, on a scrap of the same paper */
+      #boot .bottom { position: absolute; left: 0; right: 0; bottom: max(5vh, env(safe-area-inset-bottom)); display: flex; justify-content: center; align-items: center; gap: 14px; }
+      #boot-text { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      #boot.ready #boot-text, #boot.failed #boot-text { position: static; width: auto; height: auto; clip-path: none; color: var(--ink); font: 400 22px/1.25 var(--type); }
+      #boot.ready #boot-text { position: relative; isolation: isolate; overflow: visible; padding: 10px 25px 12px; }
+      #boot.ready #boot-text::before { content: ''; position: absolute; inset: -14px; z-index: -1; background: var(--scrap) 0 0 / 100% 100%; } /* in one piece: it is as big as the scrap was painted */
+      #boot.failed #boot-text { max-width: min(420px, 84vw); padding: 14px 22px 16px; white-space: normal; text-align: center; text-wrap: balance; border: 1.6px solid var(--line); border-radius: 14px 5px 12px 4px / 5px 12px 4px 14px; background: #fbf6ea; }
+      #boot.failed .boat { display: none; }
+      #boot.ready .bottom { animation: washed-up .5s cubic-bezier(.2, 1.3, .4, 1) .75s both; }
+      @keyframes washed-up { from { opacity: 0; transform: translateY(16px); } }
       /* Real keyboard layout: W on top, A S D below. */
-      .keys { display: none; grid-template-columns: repeat(3, 34px); grid-auto-rows: 32px; gap: 5px; }
+      .keys { display: none; grid-template-columns: repeat(3, 36px); grid-auto-rows: 34px; gap: 6px 5px; }
       #boot.ready .keys { display: grid; }
       .keys .kw { grid-column: 2; grid-row: 1; }
       .keys .ka { grid-column: 1; grid-row: 2; }
       .keys .ks { grid-column: 2; grid-row: 2; }
       .keys .kd { grid-column: 3; grid-row: 2; }
-      .keys kbd { display: grid; place-items: center; padding: 0; border-radius: 6px; box-shadow: 0 3px 0 rgba(244, 251, 246, .35); border: 1.5px solid rgba(244, 251, 246, .75); color: var(--foam); font: 700 12px system-ui; text-align: center;
-        background: rgba(10, 40, 52, .25); }
+      .keys kbd { display: grid; place-items: center; border: 1.4px solid #5a4630; border-radius: 9px 5px 8px 4px / 5px 8px 4px 9px; background: #f6f0e2; box-shadow: 0 3px 0 #a8946c, 0 6px 9px rgba(8, 26, 38, .35); color: var(--ink); font: 700 15px Georgia, serif; }
+      .keys kbd:nth-child(even) { border-radius: 5px 9px 4px 8px / 8px 4px 9px 5px; }
       html.touch-ui .keys { display: none !important; }
-      #boot a { color: var(--accent); }
+      #boot a { color: var(--red); }
+      #boot noscript p { position: absolute; left: 50%; bottom: 12vh; transform: translateX(-50%); color: var(--ink); font: 400 20px/1.3 var(--type); }
       /* Title logo (same art as the share poster): floats over the sea while loading and on the start screen. */
-      #boot-logo { position: absolute; top: max(5vh, env(safe-area-inset-top)); left: 50%; width: min(560px, 84vw); height: auto; transform: translateX(-50%);
+      #boot-logo { position: absolute; top: max(5vh, env(safe-area-inset-top)); left: 50%; width: min(560px, 84vw, 62vh); height: auto; transform: translateX(-50%);
         filter: drop-shadow(0 6px 14px rgba(8, 30, 45, .25)); animation: logo-in .9s cubic-bezier(.2, 1.4, .4, 1) both, bob 4s ease-in-out 1s infinite; }
       @keyframes logo-in { from { opacity: 0; transform: translateX(-50%) translateY(-24px) scale(.85); } }
       @keyframes bob { 50% { transform: translateX(-50%) translateY(6px) rotate(-.6deg); } }
@@ -606,10 +632,33 @@
       </p>
     </div>
     <div id="boot" role="status" aria-live="polite">
+      <div class="sheet" aria-hidden="true"><div class="face">
+        <picture><source media="(max-aspect-ratio: 1/2)" srcset="/boot-chart.svg#taller" /><source media="(max-aspect-ratio: 5/8)" srcset="/boot-chart.svg#tall" />
+        <img src="/boot-chart.svg" alt="" decoding="async" fetchpriority="high" onload="this.style.opacity = 1" /></picture>
+        <div class="course"></div>
+        <div class="neatline"></div>
+        </div><div class="bare"></div></div>
+      <div class="boat" aria-hidden="true">
+        <svg viewBox="0 0 140 128" fill="none" stroke="#33241a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M66 98V13M78 92 120 62" stroke-width="3.4"/>
+          <path d="M66 15c8-5 13 3 23-1v7c-10 4-15-4-23 1z" fill="#c43a2b" stroke="none"/><path d="M66 22c8-5 13 3 23-1v7c-10 4-15-4-23 1z" fill="#fbf6ea" stroke="none"/><path d="M66 15c8-5 13 3 23-1v14c-10 4-15-4-23 1z" stroke-width="1.6"/>
+          <path d="M59 33h14l-2 7H61z" fill="#8a5a36"/>
+          <path d="M66 34 22 92M66 34l50 30M88 45l30 18" stroke-width="1.1"/>
+          <path d="M49 43q18 3 36 0 9 12 1 22-18 3-37 0 6-10 0-22z" fill="#f0e3c2"/><path d="M42 70q24 4 48 0 11 12 2 23-24 3-50 0 7-11 0-23z" fill="#f0e3c2"/>
+          <path d="M57 45q4 10 0 20M80 44q8 10 2 21M52 72q5 11 0 21M85 71q8 11 2 22" stroke-width=".9" opacity=".5"/>
+          <path d="M46 43h42M39 70h54" stroke-width="3.6"/>
+          <circle cx="70" cy="54" r="7.6" fill="#33241a"/><path d="M65.600 50.500v6h4.400v-4.500M74.400 50.500v6H70" stroke="#f6f0e2" stroke-width="1.500" stroke-linecap="butt" stroke-linejoin="miter"/>
+          <circle cx="69" cy="82" r="8.800" fill="#33241a"/><path d="M63.800 78v7.200h5.200v-5.400M74.200 78v7.200H69" stroke="#f6f0e2" stroke-width="1.800" stroke-linecap="butt" stroke-linejoin="miter"/>
+          <path d="M14 86h27v14H14z" fill="#d9b077"/><path d="M9 87 15 77h25l5 10z" fill="#c43a2b"/><path d="M20 77l-3 10M27 77v10M34 77l3 10" stroke-width="1"/><path d="M19 91h6v5h-6zM30 91h6v5h-6z" fill="#ffd97a" stroke-width="1.300"/>
+          <path d="M108 100c5-7 3-13 7-19 3-5 9-6 13-3l9 2c2 2 0 4-2 4l-8 1 7 3c0 2-3 3-6 2l-6-1c-1 6-2 10-7 15z" fill="#5f9a55"/><path d="M115 81l-6-4 8 0-3-7 8 6" fill="#c43a2b" stroke-width="1.500"/><path d="M127 85l6 2" stroke="#c43a2b" stroke-width="2.200"/><circle cx="124" cy="81" r="1.300" fill="#33241a" stroke="none"/>
+          <path d="M8 95q50 10 102 0 4 1 3 5-6 20-24 22H36Q16 121 8 95z" fill="#2a6a60"/><path d="M10 101q50 10 102-1" stroke="#e08a3c" stroke-width="5"/><path d="M10 98q50 10 103-1M11 104q50 10 101-1M20 113q40 6 82 0" stroke-width="1.300"/>
+          <path d="M42 103v3M60 104v3M78 103v3" stroke-width="5"/>
+          <path d="M0 122q8-5 16 0t16 0 16 0 16 0 16 0 16 0 16 0 16 0M14 128q6-3 12 0t12 0M70 128q6-3 12 0t12 0" stroke="#3f7285" stroke-width="2.200"/>
+        </svg>
+      </div>
       <img id="boot-logo" src="/title.webp" width="1204" height="609" alt="Sail to Banyuning: a 3D portfolio by Bagus Wedanta" decoding="async" fetchpriority="high" />
-      <svg class="loader" viewBox="0 0 92 92" aria-hidden="true"><circle class="track" cx="46" cy="46" r="44"/><circle class="fill" id="boot-fill" cx="46" cy="46" r="44"/></svg>
       <div class="bottom">
-      <p id="boot-text">Loading Banyuning</p>
+      <p id="boot-text">Loading</p>
       <div class="keys" aria-hidden="true"><kbd class="kw">W</kbd><kbd class="ka">A</kbd><kbd class="ks">S</kbd><kbd class="kd">D</kbd></div>
       </div>
       <noscript><p>This experience needs JavaScript. Visit <a href="https://baguswedanta.com">baguswedanta.com</a>.</p></noscript>

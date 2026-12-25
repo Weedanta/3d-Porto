@@ -2,17 +2,13 @@
  * Entry: keeps the inline boot screen updated, lazy-loads the 3D game (Three.js lives in that chunk),
  * shows the waiting 3D scene, then on the first key/tap starts the reveal (ship grows, ring sweeps out).
  */
+import { createVoyage } from './voyage';
+
 const boot = document.getElementById('boot')!;
-const fill = document.getElementById('boot-fill')!;
 const text = document.getElementById('boot-text')!;
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 const hud = document.getElementById('hud')!;
 const CLASSIC_URL = 'https://baguswedanta.com';
-
-const setProgress = (p: number) => {
-  // SVG ring: circumference 2π·44 ≈ 276.5
-  fill.style.strokeDashoffset = String(276.5 * (1 - Math.max(0.05, Math.min(1, p))));
-};
 
 function hasWebGL2(): boolean {
   try {
@@ -24,6 +20,7 @@ function hasWebGL2(): boolean {
 
 function showFallback(reason: string) {
   boot.classList.remove('ready');
+  boot.classList.add('failed');
   text.innerHTML = `${reason}<br /><a href="${CLASSIC_URL}">Open the classic site</a>`;
 }
 
@@ -41,27 +38,30 @@ function waitForFirstInput(): Promise<void> {
 }
 
 async function run() {
-  setProgress(0.15);
   if (!hasWebGL2()) return showFallback('Your browser cannot run the 3D experience.');
+  const voyage = createVoyage(boot);
+  voyage.to(0.15);
 
   const { createGame } = await import('./game');
-  setProgress(0.5);
-  const game = await createGame(canvas, hud, setProgress);
+  voyage.to(0.5);
+  const game = await createGame(canvas, hud, voyage.to);
 
-  // The 3D scene (small ship in its ring) fades in behind the start prompt.
-  document.documentElement.classList.add('loaded');
-  boot.classList.add('ready');
   if (new URLSearchParams(location.search).has('promo')) {
     // Promo capture: start at once and hide the HUD chrome (panels, toasts and the race timer stay).
     const css = 'html.promo #nameplate,html.promo #corner,html.promo #prompt,html.promo #hint,html.promo #touch,html.promo .touch{display:none!important}';
     document.head.append(Object.assign(document.createElement('style'), { textContent: css }));
-    document.documentElement.classList.add('promo', 'sailing');
+    document.documentElement.classList.add('loaded', 'promo', 'sailing');
     hud.inert = false;
     game.start();
     boot.remove();
     return;
   }
+  // The ship reaches the X, and the chart tears open over the 3D scene: the same ship, waiting in its ring.
+  await voyage.land();
   text.textContent = game.input.isTouchUI() ? 'Tap to set sail' : 'Press any key to set sail';
+  document.documentElement.classList.add('loaded');
+  boot.classList.add('ready');
+  void voyage.tear();
   await waitForFirstInput();
 
   document.documentElement.classList.add('sailing');

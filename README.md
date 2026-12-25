@@ -21,15 +21,16 @@ Classic site: [baguswedanta.com](https://baguswedanta.com)
 
 ## How it stays light
 
-Every model is built in code when the page loads, so there are no 3D model files and no audio files. Small textures are drawn on a canvas. The big surfaces (grass, sand, rock, brick, stone, limestone, boards, thatch, roof tiles, palm bark, painted steel, carved stone) and the storm clouds are baked in Blender to small WebP files. They load in the background: the game starts with its canvas textures and swaps when the baked ones arrive. The loading screen is plain HTML and CSS, so it shows before any JavaScript arrives. The 3D part is then loaded on demand.
+Every model is built in code when the page loads, so there are no 3D model files and no audio files. Small textures are drawn on a canvas. The big surfaces (grass, sand, rock, brick, stone, limestone, boards, thatch, roof tiles, palm bark, painted steel, carved stone) and the storm clouds are baked in Blender to small WebP files. They load in the background: the game starts with its canvas textures and swaps when the baked ones arrive. The loading screen is plain HTML and CSS with one drawing, so it shows before any JavaScript arrives: a sea chart on which a little ship sails to the red X while the game loads. Then the chart tears in two and the 3D ship lies in the same spot. The 3D part is then loaded on demand.
 
 Parts that never move are merged by material after they are built, so the view from the start takes about 200 draw calls instead of 500. All lamp glows share one draw call, and so do all smoke, splash and spark particles. The mirror image in the sea only exists in the full version.
 
 | Piece | Size (gzip) |
 | --- | --- |
-| `index.html` with the boot screen and all HUD styles | ~10 KB |
-| Entry script | ~2 KB |
-| Game and Three.js | ~283 KB |
+| `index.html` with the boot screen and all HUD styles | ~14 KB |
+| Sea chart of the loading screen (SVG) | ~110 KB |
+| Entry script | ~4 KB |
+| Game and Three.js | ~286 KB |
 | Baked textures and storm clouds (WebP, loaded in the background) | ~590 KB |
 
 ## Stack
@@ -62,6 +63,12 @@ blender -b -P scripts/blender/bake_textures.py -- grass   # only one
 blender -b -P scripts/blender/bake_clouds.py              # the storm clouds
 ```
 
+The chart of the loading screen is drawn from the island positions in [`src/layout.ts`](src/layout.ts). Draw it again after moving or renaming an island:
+
+```bash
+node scripts/make-boot-chart.mjs
+```
+
 Sun direction, haze and fog colour are set in [`src/air.ts`](src/air.ts).
 
 ## Editing the content
@@ -79,6 +86,7 @@ All text lives in [`src/content/content.json`](src/content/content.json): profil
 ```
 index.html          boot screen and HUD styles
 src/main.ts         boot, loading progress, start
+src/voyage.ts       loading screen: the ship on the chart, and the tear
 src/game.ts         scene, loop, camera, buoys, races, panels
 src/world.ts        islands, plants, landmarks, ship, monument
 src/water.ts        sea shader and wave sampling
