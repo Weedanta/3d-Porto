@@ -12,7 +12,7 @@ const TILE = 256;
 
 let fontAsked = false;
 /**
- * Old printing type for the headings (IM Fell English, SIL OFL). Fetched once the game has loaded, so it holds nothing up.
+ * Old printing type for the headings (IM Fell English, SIL OFL). Fetched with the baked textures; nothing waits for it.
  * Its own figures are left out: the 0 and 1 read as letters, so counts and times come from the next font in the stack.
  */
 export function loadChartFont() {

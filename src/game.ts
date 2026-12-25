@@ -1416,9 +1416,10 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
     }
   });
 
-  // Get everything ready while the loading bar is up: compile the shaders, then draw the whole world once, hidden and
+  // Get everything ready while the little ship is still on its way across the chart: compile the shaders, then draw the whole world once, hidden and
   // far away things too. Whatever is left for later would freeze the picture right after setting sail.
   update(0);
+  loadChartFont(); // in time for the start prompt: swapping it in later would redraw every card under sail
   await surfacesReady(2000); // a texture that comes later has its shaders made all over again
   const compiled = renderer.compileAsync(scene, camera);
   if (!promo) sound.prepare(); // while the graphics driver is busy
@@ -1436,7 +1437,6 @@ export async function createGame(canvas: HTMLCanvasElement, hud: HTMLElement, on
   for (const { o, visible, culled } of skipped) Object.assign(o, { visible, frustumCulled: culled });
   applyReveal(0); // hide the world: only the small ship in its ring shows until the start
   onProgress(1);
-  loadChartFont(); // while the start screen waits: swapping it in later would redraw every card under sail
   // Render the waiting scene right away (the ship bobs in its ring behind the start prompt).
   last = performance.now();
   if (!promo) raf = requestAnimationFrame(frame);
