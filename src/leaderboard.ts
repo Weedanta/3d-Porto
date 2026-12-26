@@ -1,8 +1,7 @@
 /**
- * Online race leaderboard (Supabase free tier, called straight through its REST API: no SDK in the bundle).
- * Set VITE_SUPABASE_URL and VITE_SUPABASE_KEY (the project's publishable key, safe to ship to browsers).
+ * Online race leaderboard, called straight through its REST API: no SDK in the bundle.
+ * Set VITE_SUPABASE_URL and VITE_SUPABASE_KEY (a publishable key, safe to ship to browsers; scores are checked on the server).
  * Without them the game still works: the race office just says the leaderboard is offline.
- * Schema and the two functions used here: supabase/race_leaderboard.sql.
  */
 import type { RaceId } from './layout';
 

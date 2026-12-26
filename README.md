@@ -1,128 +1,122 @@
-# Wedanta Banyuning
+# Sail to Banyuning
 
-A portfolio you sail through. Instead of scrolling a page, you steer a small ship around a group of islands. Each island holds part of my work: About, Projects, Career, Skills, Achievements and Contact. Sail up to a buoy and open it to read the details.
+An interactive 3D portfolio that runs in the browser. Visitors steer a small ship around a group of islands, and each island holds one part of my work: About, Projects, Career, Skills, Achievements and Contact.
 
-Classic site: [baguswedanta.com](https://baguswedanta.com)
+**[Play it live](https://play.baguswedanta.com)** · [Architecture](ARCHITECTURE.md) · [Classic site](https://baguswedanta.com)
 
-## What's in it
+[![A ship with a dragon figurehead sailing past the WEDANTA monument at sunset](public/og.jpg)](https://play.baguswedanta.com)
 
-- **Sailing:** WASD or the arrow keys on a computer. On phones and tablets, a joystick and touch buttons. The game picks the controls from how you touch the screen, not from how wide it is. On small screens the other buttons fold into one menu, and a full screen button turns the game sideways (Android; iPhones do not let a page do that).
-- **Content buoys:** light buoys float around each island. Press `E`, or tap the anchor, to open a panel with the details. Links are shareable, so `/#projects/kawal` opens that project directly.
-- **Map and fast travel:** press `M` or click the minimap.
-- **Races:** a race office floats next to the Mini-games island. It has two courses: a short lap around the island and a longer tour through Banyuning. Best times are saved in the browser.
-- **Day and night:** the sky moves from day to sunset, night and dawn. After dark the lanterns, torches and light buoys come on and light the water. Press `T` to skip ahead.
-- **Hidden places:** a sea temple, a shipwreck, a fishing fleet and a whale are out there. They show as `?` on the map until you find them. Eight bottles drift around with letters inside.
-- **Cannons:** press `F` to fire at the floating barrels, or to fight the kraken. The guns pick the closest target on each side.
-- **Captain's log:** press `L` to see the 14 things there are to discover, with a hint for each one you have not found. Progress is saved in the browser.
-- **Photo mode:** press `P`, turn the camera, and save the picture as a postcard.
-- **Camera:** press `V` to change the view, or drag to look around.
-- **The sea:** dolphins swim alongside you in open water. A kraken sleeps to the north-east. If you sail past the edge of the map, your ship sinks and comes back to the start.
-- **Sound:** lo-fi music and ocean sounds, made in the browser while you play.
-
-## How it stays light
-
-Every model is built in code when the page loads, so there are no 3D model files and no audio files. Small textures are drawn on a canvas. The big surfaces (grass, sand, rock, brick, stone, limestone, boards, thatch, roof tiles, palm bark, painted steel, carved stone) and the storm clouds are baked in Blender to small WebP files. They load in the background: the game starts with its canvas textures and swaps when the baked ones arrive. The loading screen is plain HTML and CSS with one drawing, so it shows before any JavaScript arrives: a sea chart on which a little ship sails to the red X while the game loads. Then the chart tears in two and the 3D ship lies in the same spot. The 3D part is then loaded on demand.
-
-Parts that never move are merged by material after they are built, so the view from the start takes about 200 draw calls instead of 500. All lamp glows share one draw call, and so do all smoke, splash and spark particles. The mirror image in the sea only exists in the full version.
-
-| Piece | Size (gzip) |
+| | |
 | --- | --- |
-| `index.html` with the boot screen and all HUD styles | ~14 KB |
-| Sea chart of the loading screen (SVG) | ~110 KB |
-| Entry script | ~4 KB |
-| Game and Three.js | ~286 KB |
-| Baked textures and storm clouds (WebP, loaded in the background) | ~590 KB |
+| ![A project panel drawn as a torn treasure map next to Project Isles](.github/images/panel.jpg) | ![The lighthouse at night, sweeping its beams over the sea](.github/images/night.jpg) |
+| ![The sea chart with every island, buoy and race course](.github/images/chart.jpg) | ![The ship under sail at sunset, with buoys and race gates around it](.github/images/sail.jpg) |
 
-## Stack
+## Highlights
 
-- [Three.js](https://threejs.org) for rendering, with custom shaders for the water
-- TypeScript and [Vite](https://vite.dev), with no UI framework
-- [Vitest](https://vitest.dev) for unit tests (physics, layout, races, discoveries, cannons, time of day)
-- Static hosting on Vercel, with no backend
+- **Built in code.** There are no 3D model files. Islands, ship, buildings and creatures are generated in TypeScript when the page loads.
+- **A sea the ship really rides.** The wave formula runs in the water shader and in the game logic, so the hull follows the surface on screen.
+- **Small download.** The game and Three.js are about 286 KB gzipped. Baked textures add about 590 KB and load in the background.
+- **Fits the device.** Phones and tablets get a lighter version of the world, and the resolution drops by itself when the game runs slowly.
+- **Generated sound.** The lo-fi music, the ocean and all effects are synthesised with the Web Audio API, so the game ships no audio files.
+- **Driven by one JSON file.** Adding a project to `content.json` places its buoy, map marker, panel and shareable link.
+
+## What visitors can do
+
+- Open any project or job from its buoy, or link straight to it (for example [`/#projects/kawal`](https://play.baguswedanta.com/#projects/kawal)).
+- Travel quickly by picking an island on the sea chart.
+- Race two courses against the clock, with an online leaderboard.
+- Find 14 hidden discoveries, including a sea temple, a shipwreck, a fishing fleet, a whale and letters in bottles.
+- Fire the cannons at floating barrels, or at the kraken in the north-east.
+- Watch the sky go from day to sunset, night and dawn, and save a postcard in photo mode.
+
+### Controls
+
+| Key | Action |
+| --- | --- |
+| `W` `A` `S` `D` or arrow keys | Sail |
+| `Shift` | Boost |
+| `E` | Open the nearest buoy |
+| `F` | Fire the cannons |
+| `M` | Sea chart and fast travel |
+| `L` | Captain's log |
+| `V` | Change the camera view |
+| `T` | Skip to the next time of day |
+| `P` | Photo mode |
+| `R` | Return to the start |
+
+Touch devices get a joystick and on-screen buttons instead. The game looks at the type of pointer, not at the screen width, to decide which one to show.
+
+## Tech stack
+
+| Area | Tools |
+| --- | --- |
+| Rendering | [Three.js](https://threejs.org) with custom GLSL shaders |
+| Language and build | TypeScript, [Vite](https://vite.dev) |
+| Interface | Plain HTML, CSS and SVG, no UI framework |
+| Sound | Web Audio API |
+| Textures | [Blender](https://www.blender.org), baked with Python scripts |
+| Tests | [Vitest](https://vitest.dev) |
+| Hosting | [Vercel](https://vercel.com) |
+
+## How it works
+
+1. `index.html` holds the loading screen, so it appears before any JavaScript has run. A small ship crosses a sea chart while the game loads.
+2. `main.ts` checks for WebGL 2 and then imports the game as a separate chunk. Browsers without WebGL 2 get a link to the classic site instead.
+3. `layout.ts` reads `content.json` and works out where every island, buoy and race gate goes.
+4. `world.ts` and its neighbours build the models. Parts that never move are merged by material to cut draw calls.
+5. The loop in `game.ts` moves the ship in fixed steps of 1/60 s and draws it at a position between the last two steps, so it looks smooth at any refresh rate.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) covers each part in more detail, along with the reasons behind the main decisions.
 
 ## Run it locally
 
+You need a current version of [Node.js](https://nodejs.org) with npm.
+
 ```bash
+git clone https://github.com/Weedanta/3d-Porto.git
+cd 3d-Porto
 npm install
-npm run dev       # http://localhost:5173
-npm test          # unit tests
-npm run build     # type-check and production build into dist/
+npm run dev
 ```
 
-Add `?debug` to the URL to show an FPS counter, and `?time=day`, `sunset`, `night` or `dawn` to choose the starting time.
+The game opens at `http://localhost:5173`.
 
-Phones and tablets get a light version: fewer leaves, a coarser far sea, shadows redrawn every second frame, no mirror image in the sea, and a resolution that drops by itself when the game runs slowly. `?quality=lite` or `?quality=full` overrides the choice on any device.
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Start the development server |
+| `npm test` | Run the unit tests |
+| `npm run build` | Type-check and build into `dist/` |
+| `npm run preview` | Serve the production build |
 
-## Baking the textures
+The online leaderboard is optional. Without the two values in [`.env.example`](.env.example) the game runs normally and the race office shows the board as offline. The leaderboard's database is private and is not part of this repository.
 
-The images in `public/tex` come from two scripts that run in [Blender](https://www.blender.org) 5.3:
+### URL options
 
-```bash
-blender -b -P scripts/blender/bake_textures.py            # all surfaces
-blender -b -P scripts/blender/bake_textures.py -- grass   # only one
-blender -b -P scripts/blender/bake_clouds.py              # the storm clouds
-```
+| Option | Effect |
+| --- | --- |
+| `?debug` | Show frame rate, draw calls and triangle count |
+| `?time=day`, `sunset`, `night` or `dawn` | Choose the starting time of day |
+| `?quality=lite` or `full` | Override the automatic quality choice |
 
-The chart of the loading screen is drawn from the island positions in [`src/layout.ts`](src/layout.ts). Draw it again after moving or renaming an island:
+## Edit the content
 
-```bash
-node scripts/make-boot-chart.mjs
-```
+All portfolio text lives in [`src/content/content.json`](src/content/content.json). To add a project, add an entry to `projects`. The game places its buoy, and the tests fail if anything overlaps.
 
-Sun direction, haze and fog colour are set in [`src/air.ts`](src/air.ts).
+- Section colours are set in `SECTION_COLOR` in [`src/layout.ts`](src/layout.ts). A single project or job can have its own colour with `"buoyColor": "#1e88e5"`.
+- Each letter in `bottles` needs a position in `BOTTLE_SPOTS` in the same file.
+- After moving or renaming an island, redraw the loading screen chart with `node scripts/make-boot-chart.mjs`.
 
-## Editing the content
-
-All text lives in [`src/content/content.json`](src/content/content.json): profile, projects, experience, skills, achievements, contact and the letters in the bottles. Buoys are placed around their islands automatically, so adding a project only takes a new entry.
-
-- Section colours for the buoys are set in `SECTION_COLOR` in [`src/layout.ts`](src/layout.ts).
-- To give one project or job its own colour, add `"buoyColor": "#1e88e5"` to its entry.
-- Each entry in `bottles` needs a spot in `BOTTLE_SPOTS` in [`src/layout.ts`](src/layout.ts). A test checks that the numbers match.
-- What counts as a discovery is listed in [`src/discoveries.ts`](src/discoveries.ts).
-- The skill crates on Skill Cargo are listed in `CARGO` in [`src/world.ts`](src/world.ts).
-
-## Project layout
+## Project structure
 
 ```
-index.html          boot screen and HUD styles
-src/main.ts         boot, loading progress, start
-src/voyage.ts       loading screen: the ship on the chart, and the tear
-src/game.ts         scene, loop, camera, buoys, races, panels
-src/world.ts        islands, plants, landmarks, ship, monument
-src/water.ts        sea shader and wave sampling
-src/air.ts          sun direction, haze and fog shared by everything
-src/daytime.ts      the day: sky, sun and light for each phase
-src/reflection.ts   mirror image in the sea (full version)
-src/lamps.ts        lantern, torch and buoy lights at night
-src/camera.ts       chase, top and photo camera
-src/places.ts       temple, wreck, and where the hidden things float
-src/seacraft.ts     fishing boats, barrels, bottles and the whale, up close
-src/lighthouse.ts   the lighthouse and its beams, which sweep the sea
-src/craft.ts        lofts, tubes, boards and textured materials for detailed props
-src/cannons.ts      broadsides and floating barrels
-src/particles.ts    smoke, splashes and sparks
-src/discoveries.ts  the captain's log
-src/photo.ts        photo mode and postcards
-src/merge.ts        merges still parts by material
-src/noise.ts        the noise texture the sea shader reads
-src/surfaces.ts     loads the textures baked in Blender
-src/clouds.ts       sky clouds: heaps of lit 3D puffs, drawn in one shader
-src/quality.ts      full and light version, automatic resolution
-src/fun.ts          race gates, dolphins, kraken, race office
-src/sim.ts          boat physics and collisions
-src/layout.ts       content types, island map, marker and race layout
-src/ui.ts           panels, map, HUD
-src/parchment.ts    torn chart paper behind the panels, treasure map drawing
-src/input.ts        keyboard, joystick and touch buttons
-src/audio.ts        generative music and sound effects
-src/fullscreen.ts   full screen, turned sideways on phones
-src/icons.ts        hand-drawn SVG icons
+index.html            loading screen and interface styles
+src/                  the game (module map in ARCHITECTURE.md)
+src/content/          portfolio content
+public/               icons, share image and baked textures
+scripts/              loading chart, monument lettering and Blender bakes
+promo/                the trailer, filmed from the real game with Remotion
 ```
-
-## Deploy
-
-Push to a Git repository connected to Vercel. `vercel.json` builds with `npm run build` and serves `dist/`, with long cache headers on hashed assets.
 
 ---
 
-Made by [Bagus Wedanta](https://baguswedanta.com).
+Designed and built by [Bagus Wedanta](https://baguswedanta.com) · [LinkedIn](https://www.linkedin.com/in/baguswedanta/)

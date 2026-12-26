@@ -1,6 +1,6 @@
 # Promo video: "Overboard!"
 
-A 9:16 trailer (Reels/TikTok, 1080×1920, 30 fps) made from real footage of the game. The design is in `docs/superpowers/specs/2026-12-15-promo-video-design.md`.
+A 9:16 trailer (Reels/TikTok, 1080×1920, 30 fps) made from real footage of the game.
 
 ```bash
 npm install

@@ -19,21 +19,7 @@ Thumbs.db
 .env.*
 !.env.example
 
-# Planning docs and AI assistant files: kept local, never committed
+# Private: working notes and the leaderboard database
 docs/
-.claude/
-CLAUDE.md
-CLAUDE.local.md
-AGENTS.md
-GEMINI.md
-.cursor/
-.cursorrules
-.codex/
-.gemini/
-.windsurf/
-.windsurfrules
-.continue/
-.aider*
-.github/copilot-instructions.md
-graphify-out/
-*.prompt.md
+supabase/
+*.sql
